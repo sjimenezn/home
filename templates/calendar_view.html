@@ -1,523 +1,956 @@
-#!/usr/bin/env python3
-"""
-Crew schedule and passenger list viewer. Data comes from uploads only.
-The app makes no calls to Avianca.
-"""
+<!DOCTYPE html>
+<html>
+<head>
+    <title>My Crew Schedule - Calendar View</title>
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="viewport" content="width=1080, initial-scale=0.35, maximum-scale=0.35, minimum-scale=0.35, user-scalable=no">
+    <style>
+        /* Force everything to use border-box */
+        * {
+            box-sizing: border-box;
+        }
+        
+        html, body {
+            height: 100%;
+            overflow-x: visible;
+            margin: 0;
+            padding: 0;
+            background: #000000;
+            color: #f0f0f0;
+            font-family: Arial, sans-serif;
+        }
+        
+        /* Center everything perfectly with exact 1080px width */
+        .container {
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+            margin: 0 auto;
+            background: #000000;
+            padding: 0;
+            border-radius: 0;
+            border: none;
+            min-height: 100vh;
+            position: relative;
+            overflow-x: visible;
+            overflow-y: visible;
+        }
+        
+        /* Calendar section */
+        .month-section {
+            margin: 0;
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+        }
+        
+        /* Header section - exact 1080px */
+        .header {
+            text-align: left;
+            margin: 0;
+            margin-bottom: 10px;
+            padding: 10px;
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+        }
+        
+        /* PDF controls section - exact 1080px */
+        .pdf-controls-section {
+            margin: 15px auto;
+            padding: 10px;
+            background: #3a3a3a;
+            border-radius: 5px;
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+            display: block;
+            position: relative;
+            left: 0;
+            right: 0;
+        }
+        
+        /* Nav buttons row - flex with side areas for extra links */
+        .nav-buttons { 
+            display: flex;
+            align-items: center;
+            width: 100%;
+            margin: 8px 0;
+        }
+        .nav-side {
+            flex: 1;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        .nav-center {
+            flex: none;
+            text-align: center;
+        }
+        .nav-button { 
+            background: #3a3a3a; 
+            color: #f0f0f0; 
+            padding: 6px 12px; 
+            border: none; 
+            border-radius: 4px; 
+            cursor: pointer; 
+            margin: 0 3px; 
+            text-decoration: none; 
+            display: inline-block; 
+            font-size: 0.99em;
+        }
+        .nav-button:hover { background: #4a4a4a; }
+        .nav-button.active { background: #f0f0f0; color: #121212; }
+        .button { 
+            background: #555; 
+            color: white; 
+            padding: 8px 16px; 
+            border: none; 
+            border-radius: 5px; 
+            cursor: pointer; 
+            font-size: 0.99em;
+            display: block;
+            margin: 10px auto;
+        }
+        .button:hover { background: #666; }
 
-import os
-import json
-import logging
-import tempfile
-import threading
-from datetime import datetime, timedelta, timezone
-from flask import Flask, render_template, request, redirect, url_for, jsonify
-from flask_cors import CORS
+        /* Title-style links (Prev ID / Today) - match "My Crew Schedule - Calendar View" */
+        .prev-id-link, .today-link {
+            color: #ffc107;
+            font-size: 1.32em;
+            font-weight: bold;
+            cursor: pointer;
+            text-decoration: none;
+            transition: color 0.2s ease;
+            display: inline-block;
+            font-family: Arial, sans-serif;
+        }
+        .prev-id-link:hover, .today-link:hover {
+            color: #ffd54f;
+            text-decoration: underline;
+        }
+        
+        /* Crew Selector Styles */
+        .input-group {
+            margin-bottom: 15px;
+        }
+        .input-label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: 600;
+            color: #ccc;
+            font-size: 0.9em;
+        }
+        .crew-input {
+            width: 100%;
+            padding: 10px 12px;
+            font-size: 18px;
+            color: #ffffff;
+            background: #1e1e1e;
+            border: 1px solid #555;
+            border-radius: 5px;
+        }
+        .flex-group {
+            display: flex;
+            gap: 8px;
+            align-items: flex-end;
+        }
+        .flex-group .crew-input {
+            flex-grow: 1;
+        }
+        .clear-btn {
+            width: auto;
+            flex-shrink: 0;
+            background: #4a4a4a;
+            color: #f0f0f0;
+            font-size: 1em;
+            padding: 10px 12px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+        .clear-btn:hover {
+            background: #5a5a5a;
+        }
+        
+        .info-box { 
+            background: #3a3a3a; 
+            padding: 10px; 
+            border-radius: 5px; 
+            margin: 10px 0; 
+            text-align: center; 
+            font-size: 0.99em;
+            width: 100%;
+        }
+        
+        /* Calendar grid - exact 1080px */
+        .calendar-grid {
+            display: grid;
+            grid-template-columns: repeat(7, 1fr);
+            gap: 5px;
+            margin: 10px 0;
+            grid-auto-rows: min-content;
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+        }
+        
+        .calendar-day { 
+            border: 1px solid #444; 
+            padding: 5px; 
+            border-radius: 5px; 
+            min-height: 100px; 
+            background: #1e1e1e; 
+        }
+        .calendar-day-header {
+            background: #555;
+            color: white;
+            padding: 2px;
+            border-radius: 3px;
+            margin-bottom: 5px;
+            text-align: center;
+            font-weight: bold;
+            font-size: 1.43em;
+            line-height: 1.2;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .calendar-day.current-day { 
+            border: 3px solid #ffc107; 
+            background: #3a3a3a; 
+        }
+        .calendar-day.weekend { 
+            background: #2a2a2a; 
+        }
+        .calendar-day.empty { 
+            background: #1a1a1a; 
+            border: 1px dashed #444; 
+        }
+        .assignment-item { 
+            background: #3a3a3a; 
+            padding: 3px; 
+            margin: 2px 0; 
+            border-radius: 3px; 
+            border-left: none; 
+            font-size: 0.8em; 
+        }
+        .assignment-flight { 
+            background: #000000; 
+            border-left: none; 
+        }
+        .assignment-ground { 
+            background: #000000; 
+            border-left: none; 
+        }
+        .flight-number { 
+            font-weight: bold; 
+            color: #ffc107; 
+            font-size: 1.76em;
+            display: inline; 
+            cursor: pointer; 
+            text-decoration: none; 
+            transition: color 0.2s ease; 
+        }
+        .flight-number:hover { 
+            color: #ffd54f; 
+            text-decoration: underline; 
+        }
+        .departure-stand { 
+            font-weight: bold; 
+            color: #4fc3f7; 
+            font-size: 1.76em;
+            display: inline; 
+            margin-left: 4px; 
+        }
+        /* New gate label - white color, smaller than blue/yellow */
+        .gate-new-label {
+            font-weight: bold;
+            color: #ffffff;
+            font-size: 1.4em;
+            display: inline;
+            margin-left: 4px;
+        }
+        /* Placeholder span for lazy-loaded gate */
+        .gate-info {
+            display: inline;
+        }
+        .route { 
+            font-size: 1.54em;
+            color: #f0f0f0; 
+            font-weight: bold; 
+            margin: 3px 0; 
+        }
+        .flight-times { 
+            font-size: 1.39em;
+            color: #f0f0f0; 
+            font-weight: bold; 
+            margin-top: 3px; 
+        }
+        .status-dot {
+            display: inline-block;
+            width: 0.35em;
+            height: 0.92em;
+            margin-left: 6px;
+            vertical-align: middle;
+        }
+        .status-dot.on-time {
+            background-color: #81c784;
+        }
+        .status-dot.delayed {
+            background-color: #e57373;
+        }
+        .no-assignments { 
+            color: #888; 
+            text-align: center; 
+            font-size: 0.88em;
+            padding: 10px; 
+        }
+        .month-header {
+            background: #333;
+            color: white;
+            padding: 8px;
+            border-radius: 0;
+            margin-bottom: 8px;
+            text-align: center;
+            position: relative;
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+        }
+        .month-navigation { 
+            display: flex; 
+            justify-content: center; 
+            align-items: center; 
+            gap: 10px; 
+            flex-wrap: wrap;
+            position: relative;
+            padding: 0 80px;
+        }
+        .chevron { 
+            background: none; 
+            border: none; 
+            color: white; 
+            font-size: 1.8em; 
+            cursor: pointer; 
+            padding: 0 10px; 
+            position: absolute;
+        }
+        .chevron:hover { 
+            color: #ffc107; 
+        }
+        .chevron:disabled { 
+            color: #666; 
+            cursor: not-allowed; 
+        }
+        .chevron-left {
+            left: 130px;
+        }
+        .chevron-right {
+            right: 130px;
+        }
+        /* Month/Year selector styles */
+        .month-selector, .year-selector {
+            background: #1e1e1e;
+            color: #f0f0f0;
+            border: 1px solid #555;
+            border-radius: 4px;
+            padding: 6px 10px;
+            font-size: 1.2em;
+            cursor: pointer;
+            margin: 0 5px;
+            height: 40px;
+        }
+        .month-selector {
+            width: 160px;
+        }
+        .year-selector {
+            width: 100px;
+        }
+        .month-selector:hover, .year-selector:hover {
+            border-color: #ffc107;
+        }
+        .month-selector:focus, .year-selector:focus {
+            outline: none;
+            border-color: #ffc107;
+            box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.2);
+        }
+        .week-days { 
+            display: grid; 
+            grid-template-columns: repeat(7, 1fr); 
+            gap: 8px; 
+            margin-bottom: 8px; 
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+        }
+        .week-day { 
+            text-align: center; 
+            font-weight: bold; 
+            padding: 6px; 
+            background: #555; 
+            color: white; 
+            border-radius: 4px; 
+            font-size: 1em; 
+        }
+        .hidden { 
+            display: none; 
+        }
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
-logger = logging.getLogger(__name__)
-app = Flask(__name__)
-CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
+        /* Floating Button Styles */
+        .floating-button {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            width: 60px;
+            height: 60px;
+            background: #555;
+            color: white;
+            border: none;
+            border-radius: 50%;
+            font-size: 24px;
+            cursor: pointer;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.3s ease;
+            transform: translateZ(0);
+        }
+        .floating-button:hover {
+            background: #666;
+            transform: scale(1.1) translateZ(0);
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+        }
+        .floating-button:active {
+            transform: scale(0.95) translateZ(0);
+        }
+        .floating-button.loading {
+            background: #666;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg) translateZ(0); }
+            100% { transform: rotate(360deg) translateZ(0); }
+        }
 
-SCHEDULE_STATE = {
-    "scheduled": None,       # published roster (uploaded), list from GetAssignementsByUser
-    "assignments": None,     # actual roster (uploaded), same format
-    "crew_id": None,
-}
+        /* Loading indicator */
+        .loading-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(18, 18, 18, 0.8);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 9999;
+            font-size: 1.5em;
+            color: #f0f0f0;
+        }
 
-PAX_STATE = {
-    "data": None,            # response object from consulta_pasajeros
-}
+        /* Success and Error messages - exact 1080px */
+        .success { 
+            background: #2e4b2e; 
+            color: #d4edda; 
+            padding: 10px; 
+            border-radius: 5px; 
+            margin: 8px 0; 
+            font-weight: 600; 
+            text-align: center; 
+            font-size: 0.99em;
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+        }
+        .error { 
+            background: #5a3a3a; 
+            color: #f8d7da; 
+            padding: 10px; 
+            border-radius: 5px; 
+            margin: 8px 0; 
+            font-weight: 600; 
+            text-align: center; 
+            font-size: 0.99em;
+            width: 1080px;
+            min-width: 1080px;
+            max-width: 1080px;
+        }
 
-# Colleague rosters are saved as <crew_id>.json. On Koyeb, point DATA_DIR at a
-# persistent volume mount so the files survive redeploys.
-DATA_DIR = os.environ.get("DATA_DIR", "data")
-os.makedirs(DATA_DIR, exist_ok=True)
+        h1 {
+            margin: 0 0 5px 0;
+            font-size: 1.32em;
+            text-align: center;
+            cursor: default;
+            color: #ffc107;
+        }
+        
+        /* PDF Download Buttons */
+        .pdf-button-group {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin: 15px 0;
+        }
+        .pdf-button {
+            background: #555;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            padding: 10px;
+            cursor: pointer;
+            font-size: 0.99em;
+            text-align: center;
+        }
+        .pdf-button:hover {
+            background: #666;
+        }
+        .pdf-button.scheduled {
+            background: #444;
+        }
+        .pdf-button.scheduled:hover {
+            background: #555;
+        }
 
-OWN_CREW_ID = "32385184"
+        /* Bottom chevron row - semi-centered */
+        .bottom-nav-row {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 1080px;
+            margin: 10px 0;
+            padding: 0 10px;
+            position: relative;
+        }
+        .bottom-nav-row .chevron-bottom {
+            background: none;
+            border: none;
+            color: white;
+            font-size: 1.8em;
+            cursor: pointer;
+            padding: 0 10px;
+            position: absolute;
+        }
+        .bottom-nav-row .chevron-bottom:hover {
+            color: #ffc107;
+        }
+        .bottom-nav-row .chevron-bottom-left {
+            left: 130px;
+        }
+        .bottom-nav-row .chevron-bottom-right {
+            right: 130px;
+        }
+        .bottom-nav-row .title-center {
+            flex: 1;
+            text-align: center;
+            padding: 0 15px;
+        }
+        .bottom-nav-row .title-center h1 {
+            margin: 0;
+            font-size: 1.32em;
+            cursor: default;
+            color: #ffc107;
+        }
+        .bottom-nav-row .title-center h1 .clickable-title {
+            cursor: pointer;
+            transition: color 0.2s ease;
+        }
+        .bottom-nav-row .title-center h1 .clickable-title:hover {
+            color: #ffd54f;
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Loading Overlay -->
+        <div class="loading-overlay" id="loadingOverlay" style="display: none;">
+            <div>Loading calendar data...</div>
+        </div>
 
-# Serializes read-merge-write on roster files within this process.
-_file_lock = threading.Lock()
+        <!-- 1. CALENDAR AT THE TOP -->
+        {% if schedule_data %}
+            <div class="month-section" id="month-section">
+                <div class="month-header">
+                    <div class="month-navigation">
+                        <button class="chevron chevron-left" onclick="navigateMonth(-1)" id="prevMonth">〈</button>
+                        <select class="month-selector" id="monthSelector" onchange="jumpToMonth()">
+                            {% for month_num in range(1, 13) %}
+                            <option value="{{ month_num }}" 
+                                    {% if month_num == current_calendar_month %}selected{% endif %}>
+                                {{ ["January", "February", "March", "April", "May", "June", "July", 
+                                    "August", "September", "October", "November", "December"][month_num-1] }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <select class="year-selector" id="yearSelector" onchange="jumpToMonth()">
+                            {% for year in range(current_calendar_year-2, current_calendar_year+3) %}
+                            <option value="{{ year }}" 
+                                    {% if year == current_calendar_year %}selected{% endif %}>
+                                {{ year }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <button class="chevron chevron-right" onclick="navigateMonth(1)" id="nextMonth">〉</button>
+                    </div>
+                </div>
 
+                <div class="week-days">
+                    <div class="week-day">MON</div>
+                    <div class="week-day">TUE</div>
+                    <div class="week-day">WED</div>
+                    <div class="week-day">THU</div>
+                    <div class="week-day">FRI</div>
+                    <div class="week-day">SAT</div>
+                    <div class="week-day">SUN</div>
+                </div>
 
-def utc_minus_5():
-    return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=5)
+                <div class="calendar-grid">
+                    {% for day in month_calendars[0] %}
+                        {% if day %}
+                            <div class="calendar-day {% if day.date == current_date %}current-day{% endif %} {% if day.weekend %}weekend{% endif %}" id="cal-day-{{ day.date }}">
+                                <div class="calendar-day-header">
+                                    {{ day.day_number }}
+                                </div>
 
+                                {% if day.assignments and day.assignments|length > 0 %}
+                                    {% for assignment in day.assignments %}
+                                    <div class="assignment-item {% if assignment.is_flight %}assignment-flight{% else %}assignment-ground{% endif %}">
+                                        {% if assignment.is_flight %}
+                                            {% set stand_clean = (assignment.departure_stand or '')|string|trim %}
+                                            {% if stand_clean|lower in ['null', 'none', 'undefined', 'nan'] %}
+                                                {% set stand_clean = '' %}
+                                            {% endif %}
+                                            <div>
+                                                <a href="/flight_details?flight_number={{ assignment.flight_number }}&local_date={{ day.date }}&origin_airport={{ assignment.origin }}" class="flight-number">{{ assignment.flight_number }}</a><span class="gate-info" data-gate-key="{{ assignment.gate_key }}"{% if stand_clean %} style="display:none;"{% endif %}></span>{% if stand_clean %}{% if assignment.origin == "BOG" %}{% set gate_mapping = {'11': 'C1', '12': 'C2', '13': 'C3', '15': 'C5', '17': 'B8', '19': 'B7', '20': 'B7', '22': 'B6', '24': 'B5', '27': 'B3', '29': 'B2', '32': 'B1', '34': 'A1', '36': 'A2', '38': 'A3', '41': 'A4', '43': 'A5', '45': 'A6', '47': 'A8', '48': 'A9', '49': 'A10', '51': 'A11', '53': 'A12', '54': 'A13', '56': 'A14', '71': 'D1', '72': 'D3', '73': 'D5', '74': 'D9', '75': 'D11', '76': 'D13', '79': 'D15', '80': 'D15', '83': 'D15', '84': 'D14', '85': 'D12', '86': 'D10', '87': 'D8', '88': 'D4', '89': 'D2' } %}{% set new_gate = gate_mapping.get(stand_clean) %}<span class="departure-stand">{{ stand_clean }}</span>{% if new_gate %}<span class="gate-new-label">{{ new_gate }}</span>{% endif %}{% else %}<span class="departure-stand">{{ stand_clean }}</span>{% endif %}{% endif %}
+                                            </div>
+                                            <div class="route">
+                                                {{ assignment.origin }}-{{ assignment.destination }}<span class="status-dot {% if assignment.time_delayed %}delayed{% else %}on-time{% endif %}"></span>
+                                            </div>
+                                            <div class="flight-times">
+                                                {{ assignment.departure_time }} - {{ assignment.arrival_time }}
+                                                {% if assignment.aircraft_registration %} | {{ assignment.aircraft_registration }}{% endif %}
+                                            </div>
+                                        {% else %}
+                                            <div style="font-weight: bold; color: #f0f0f0; font-size: 1.54em;">
+                                                {{ assignment.activity_code }}
+                                            </div>
+                                            <div style="font-size: 1.32em; color: #f0f0f0; font-weight: bold;">
+                                                {{ assignment.start_time }} - {{ assignment.end_time }}
+                                            </div>
+                                        {% endif %}
+                                    </div>
+                                    {% endfor %}
+                                {% else %}
+                                    <div class="no-assignments">No assignments</div>
+                                {% endif %}
+                            </div>
+                        {% else %}
+                            <div class="calendar-day empty"></div>
+                        {% endif %}
+                    {% endfor %}
+                </div>
+            </div>
+        {% else %}
+            <div class="error">
+                <h3>No schedule data available</h3>
+                <p>Click "Refresh Schedule" to load your schedule.</p>
+            </div>
+        {% endif %}
 
-def valid_crew_id(value):
-    return bool(value) and value.isdigit() and 4 <= len(value) <= 10
+        <!-- 2. BOTTOM CHEVRON NAVIGATION - semi-centered -->
+        <div class="bottom-nav-row">
+            <button class="chevron-bottom chevron-bottom-left" onclick="navigateMonth(-1)" id="prevMonthBottom">〈</button>
+            <div class="title-center">
+                <h1>
+                    <span class="clickable-title" onclick="reloadWithMyId()">My Crew Schedule - Calendar View</span>
+                </h1>
+            </div>
+            <button class="chevron-bottom chevron-bottom-right" onclick="navigateMonth(1)" id="nextMonthBottom">〉</button>
+        </div>
 
+        <!-- 3. PDF CONTROLS SECTION -->
+        <div class="pdf-controls-section">
+            <div class="input-group flex-group">
+                <div style="flex-grow: 1;">
+                    <label class="input-label" for="crewSelectorInput">Select Crew Member:</label>
+                    <input type="text" id="crewSelectorInput" list="crewDatalist" class="crew-input" onchange="handleCrewSelect()" placeholder="Start typing a name...">
+                    <datalist id="crewDatalist">
+                        {% for crew_name in crew_names %}
+                        <option value="{{ crew_name }}">
+                        {% endfor %}
+                    </datalist>
+                </div>
+                <button class="clear-btn" onclick="clearDropdown()">Clear</button>
+            </div>
 
-def colleague_path(crew_id):
-    return os.path.join(DATA_DIR, f"{crew_id}.json")
+            <div class="pdf-button-group">
+                <button class="pdf-button" onclick="downloadPDF('actual')">📥 Actual PDF</button>
+                <button class="pdf-button scheduled" onclick="downloadPDF('scheduled')">📥 Scheduled PDF</button>
+            </div>
+        </div>
 
+        <!-- 4. NAVIGATION BUTTONS -->
+        <div class="header">
+            <div class="nav-buttons">
+                <!-- Prev ID link centered in the left free space -->
+                <div class="nav-side nav-side-left">
+                    <a href="#" class="prev-id-link" onclick="restorePreviousCrew(); return false;">Prev ID</a>
+                </div>
+                <div class="nav-center">
+                    <a href="/" class="nav-button">Schedule View</a>
+                    <a href="/calendar" class="nav-button active">Calendar View</a>
+                    {% if toggle_url %}<a href="{{ toggle_url }}" class="nav-button">{{ toggle_label }}</a>{% endif %}
+                    <a href="/pdf" class="nav-button">PDF Download</a>
+                    <a href="/flight_details" class="nav-button">Flight Search</a>
+                </div>
+                <!-- Today link centered in the right free space -->
+                <div class="nav-side nav-side-right">
+                    <a href="/calendar?year={{ current_date[:4] }}&month={{ current_date[5:7] | int }}"
+                       class="today-link"
+                       onclick="document.getElementById('loadingOverlay').style.display='flex';">
+                        Today
+                    </a>
+                </div>
+            </div>
 
-def clean_entries(data):
-    """Keep only dict entries. A null or non-dict item in a payload is skipped, not a crash."""
-    if not isinstance(data, list):
-        return []
-    return [a for a in data if isinstance(a, dict)]
+            <!-- 5. INFO BOX -->
+            <div class="info-box">
+                <p>Current Crew ID: <strong>{{ current_crew_id }}</strong></p>
+                <p>Flight time: {{ total_actual_hours }}h {{ total_actual_minutes }}m (Scheduled: {{ total_scheduled_hours }}h {{ total_scheduled_minutes }}m)</p>
+                {% if last_fetch %}
+                <p>Last updated: {{ last_fetch }}</p>
+                {% endif %}
+            </div>
 
+            {% if refresh_message %}
+            <div class="success">
+                {{ refresh_message }}
+            </div>
+            {% endif %}
+        </div>
 
-def read_roster_file(path):
-    """Returns the parsed list, or None if the file is missing or unreadable."""
-    try:
-        with open(path, encoding='utf-8') as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as e:
-        logger.error(f"Could not read {path}: {e}")
-        return None
+    </div>
 
+    <!-- Floating Button - refreshes data -->
+    <button class="floating-button" onclick="refreshCurrentMonth()" title="Refresh Data">↻</button>
 
-def write_roster_file(path, data):
-    """Write to a temp file, then swap it in, so readers never see a partial file."""
-    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(data, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except Exception:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
+    <script>
+    let currentYear = {{ current_calendar_year }};
+    let currentMonth = {{ current_calendar_month }};
 
+    function downloadPDF(type) {
+        const button = event.target;
+        const originalText = button.textContent;
+        button.disabled = true;
+        button.textContent = '⏳';
+        
+        let url = `/download_pdf?type=${type}&month=${currentMonth}&year=${currentYear}`;
+        window.location.href = url;
+        
+        setTimeout(() => {
+            button.disabled = false;
+            button.innerHTML = originalText;
+        }, 3000);
+    }
 
-def load_actual():
-    """Your actual roster: the saved file if it exists and is readable, else the manual upload."""
-    saved = read_roster_file(colleague_path(OWN_CREW_ID))
-    if saved is not None:
-        return clean_entries(saved)
-    return SCHEDULE_STATE["assignments"]
+    // Clicking the title jumps back to YOUR default ID — reloads silently, even if already there
+    function reloadWithMyId() {
+        document.getElementById('loadingOverlay').style.display = 'flex';
 
+        fetch('/update_crew_id?crew_id=32385184')
+            .then(() => window.location.reload())
+            .catch(err => {
+                alert('Error: ' + err);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            });
+    }
 
-def load_crew_names():
-    try:
-        if os.path.exists('name_list.txt'):
-            with open('name_list.txt', 'r', encoding='utf-8') as f:
-                return [
-                    f"{line.split(';')[0].strip()} {line.split(';')[2].strip()}"
-                    if ';' in line and len(line.split(';')) >= 3
-                    else line.replace(';', ' ').strip()
-                    for line in f if line.strip() and not line.startswith('#')
-                ]
-    except Exception as e:
-        logger.error(f"Error loading names: {e}")
-    return []
+    // Prev ID — toggles between last ID and default. Silent no-op if nothing to go back to
+    function restorePreviousCrew() {
+        document.getElementById('loadingOverlay').style.display = 'flex';
 
-crew_names = load_crew_names()
+        fetch('/restore_previous_crew_id')
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) { window.location.reload(); return; }
+                if (data.error) alert(data.error);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            })
+            .catch(err => {
+                alert('Error: ' + err);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            });
+    }
 
+    function handleCrewSelect() {
+        const input = document.getElementById('crewSelectorInput');
+        const selectedValue = input.value.trim();
+        
+        if (selectedValue.length >= 8) {
+            const crewId = selectedValue.slice(-8).trim();
+            updateCrewId(crewId);
+        }
+    }
 
-def load_scheduled_roster():
-    return SCHEDULE_STATE["scheduled"] or []
+    function clearDropdown() {
+        document.getElementById("crewSelectorInput").value = "";
+        document.getElementById("crewSelectorInput").focus();
+    }
 
-
-def create_empty_month_data(year, month):
-    first_day = datetime(year, month, 1)
-    last_day = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
-    month_data = []
-    current_date = first_day
-    while current_date <= last_day:
-        date_str = current_date.strftime('%Y-%m-%d')
-        month_data.append({'StartDate': date_str + 'T00:00:00Z', 'Dem': '', 'AssignementList': []})
-        current_date += timedelta(days=1)
-    return [month_data]
-
-
-def transform_assignments_to_calendar_data(assignments_data, year, month):
-    if not assignments_data or not isinstance(assignments_data, list):
-        return create_empty_month_data(year, month)
-
-    first_day = datetime(year, month, 1)
-    last_day = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
-
-    days_dict = {}
-    for assignment in clean_entries(assignments_data):
-        if assignment.get('StartDate'):
-            try:
-                date_str = assignment['StartDate'][:10]
-                date_obj = datetime.strptime(date_str, '%Y-%m-%d')
-                if date_obj.year == year and date_obj.month == month:
-                    if date_str not in days_dict:
-                        days_dict[date_str] = {'StartDate': assignment['StartDate'], 'Dem': '', 'AssignementList': []}
-                    days_dict[date_str]['AssignementList'].append(assignment)
-            except (ValueError, KeyError, TypeError):
-                continue
-
-    month_data = []
-    current_date = first_day
-    while current_date <= last_day:
-        date_str = current_date.strftime('%Y-%m-%d')
-        month_data.append(days_dict.get(date_str, {
-            'StartDate': date_str + 'T00:00:00Z', 'Dem': '', 'AssignementList': []
-        }))
-        current_date += timedelta(days=1)
-    return [month_data]
-
-
-def create_calendar_view_data(month_data):
-    """Returns 42 cells. None marks days outside the month; the template draws them as blank."""
-    if not month_data or not isinstance(month_data, list):
-        return []
-
-    first_day = None
-    for day in month_data:
-        if day and day.get('StartDate'):
-            try:
-                first_day = datetime.strptime(day['StartDate'][:10], '%Y-%m-%d').replace(day=1)
-                break
-            except (ValueError, KeyError):
-                continue
-    if not first_day:
-        return []
-
-    calendar_start = first_day - timedelta(days=first_day.weekday())
-    calendar_days = []
-
-    for i in range(42):
-        current_date = calendar_start + timedelta(days=i)
-        date_str = current_date.strftime('%Y-%m-%d')
-        calendar_day = None
-
-        for day_data in month_data:
-            if day_data and (day_data.get('StartDate') or '').startswith(date_str):
-                assignments = []
-                for assignment in clean_entries(day_data.get('AssignementList', [])):
-                    flight_data = assignment.get('FlighAssignement')
-                    if flight_data and flight_data.get('CommercialFlightNumber') != "XXX":
-                        raw_stand = flight_data.get('DepartureStand')
-                        stand = '' if raw_stand is None else str(raw_stand).strip()
-                        if stand.lower() in ('null', 'none', 'undefined', 'nan'):
-                            stand = ''
-
-                        assignments.append({
-                            'is_flight': True,
-                            'flight_number': flight_data.get('CommercialFlightNumber', ''),
-                            'origin': (flight_data.get('OriginAirportIATACode') or '').strip(),
-                            'destination': (flight_data.get('FinalAirportIATACode') or '').strip(),
-                            'departure_stand': stand,
-                            'departure_time': (flight_data.get('ScheduledDepartureDate') or '')[11:16] or 'N/A',
-                            'arrival_time': (flight_data.get('ScheduledArrivalDate') or '')[11:16] or 'N/A',
-                            'time_advanced': flight_data.get('TimeAdvanced', False),
-                            'time_delayed': flight_data.get('TimeDelayed', False),
-                            'aircraft_registration': (assignment.get('AircraftRegistrationNumber') or '').strip(),
-                            'operational_number': flight_data.get('OperationalNumber', ''),
-                            'local_date': (assignment.get('StartDateLocal') or '')[:10],
-                            'gate_key': f"{flight_data.get('CommercialFlightNumber', '')}_{flight_data.get('OperationalNumber', '')}_{flight_data.get('ScheduledDepartureDate', '')}"
-                        })
-                    else:
-                        assignments.append({
-                            'is_flight': False,
-                            'activity_code': (assignment.get('ActivityCode') or '').strip() or 'DUTY',
-                            'start_time': (assignment.get('StartDateLocal') or '')[11:16] or 'N/A',
-                            'end_time': (assignment.get('EndDateLocal') or '')[11:16] or 'N/A'
-                        })
-
-                calendar_day = {
-                    'date': date_str,
-                    'day_number': current_date.day,
-                    'weekend': current_date.weekday() >= 5,
-                    'assignments': assignments
-                }
-                break
-
-        if not calendar_day and current_date.month == first_day.month:
-            calendar_day = {
-                'date': date_str,
-                'day_number': current_date.day,
-                'weekend': current_date.weekday() >= 5,
-                'assignments': []
+    // Selecting a crew from the dropdown — reloads silently, even if it's the same crew
+    function updateCrewId(crewId = null) {
+        if (!crewId) {
+            crewId = document.getElementById('crewSelectorInput').value.trim();
+            if (crewId.length >= 8) {
+                crewId = crewId.slice(-8).trim();
             }
-        calendar_days.append(calendar_day)
+        }
+        
+        if (!crewId) {
+            alert('Please select or enter a crew member');
+            return;
+        }
+        
+        document.getElementById('loadingOverlay').style.display = 'flex';
+        
+        fetch('/update_crew_id?crew_id=' + crewId)
+            .then(() => window.location.reload())
+            .catch(err => {
+                alert('Error: ' + err);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            });
+    }
 
-    return calendar_days
+    function jumpToMonth() {
+        const monthSelect = document.getElementById('monthSelector');
+        const yearSelect = document.getElementById('yearSelector');
+        
+        const selectedMonth = parseInt(monthSelect.value);
+        const selectedYear = parseInt(yearSelect.value);
+        
+        document.getElementById('loadingOverlay').style.display = 'flex';
+        
+        const url = new URL(window.location);
+        url.searchParams.set('year', selectedYear);
+        url.searchParams.set('month', selectedMonth);
+        window.location.href = url.toString();
+    }
 
+    function navigateMonth(direction) {
+        let newYear = currentYear;
+        let newMonth = currentMonth + direction;
 
-def get_month_name(year, month):
-    return datetime(year, month, 1).strftime('%B %Y')
+        if (newMonth > 12) {
+            newMonth = 1;
+            newYear++;
+        } else if (newMonth < 1) {
+            newMonth = 12;
+            newYear--;
+        }
 
+        document.getElementById('loadingOverlay').style.display = 'flex';
 
-def read_json_input(file_field, text_field):
-    """Returns (data, error). Uses pasted text if present, otherwise the file."""
-    pasted = (request.form.get(text_field) or '').strip()
-    file = request.files.get(file_field)
+        const url = new URL(window.location);
+        url.searchParams.set('year', newYear);
+        url.searchParams.set('month', newMonth);
+        window.location.href = url.toString();
+    }
 
-    if pasted:
-        raw = pasted
-    elif file and file.filename:
-        raw = file.read().decode('utf-8', errors='replace').strip()
-    else:
-        return None, "Paste the JSON or choose a file"
+    function refreshCurrentMonth() {
+        const floatingBtn = document.querySelector('.floating-button');
 
-    try:
-        return json.loads(raw), None
-    except ValueError:
-        return None, "Not valid JSON. Paste only the JSON part."
+        floatingBtn.classList.add('loading');
+        floatingBtn.disabled = true;
+        document.getElementById('loadingOverlay').style.display = 'flex';
 
+        fetch('/fetch?refresh=true')
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    const url = new URL(window.location);
+                    url.searchParams.set('refresh', 'success');
+                    window.location.href = url.toString();
+                } else {
+                    alert('Failed: ' + (data.error || 'Unknown error'));
+                    resetButtons();
+                }
+            })
+            .catch(err => {
+                alert('Error: ' + err);
+                resetButtons();
+            });
 
-def merge_actual(existing, incoming, start, end):
-    """Replace the entries dated start..end with incoming ones, keep the rest, sort by date."""
-    kept = [a for a in clean_entries(existing) if not (start <= (a.get('StartDate') or '')[:10] <= end)]
-    merged = kept + incoming
-    merged.sort(key=lambda a: a.get('StartDate') or '')
-    return merged
+        function resetButtons() {
+            floatingBtn.classList.remove('loading');
+            floatingBtn.disabled = false;
+            document.getElementById('loadingOverlay').style.display = 'none';
+        }
+    }
 
+    function updateNavigationButtons() {
+        // Add logic here to disable buttons if needed
+    }
 
-def save_actual_window(crew_id, data, start, end):
-    """Shared by the backfill route and the upload: same filter, merge, write.
+    document.addEventListener('DOMContentLoaded', function() {
+        updateNavigationButtons();
 
-    Raises ValueError for a bad window and RuntimeError if the existing file
-    can't be read. In the second case the file is left untouched.
-    """
-    if start > end:
-        raise ValueError("start is after end")
+        setTimeout(() => {
+            document.getElementById('loadingOverlay').style.display = 'none';
+        }, 500);
+    });
 
-    incoming = [a for a in clean_entries(data) if start <= (a.get('StartDate') or '')[:10] <= end]
-    path = colleague_path(crew_id)
+    // ===== Lazy gate loading for today's AND tomorrow's flights =====
+    (function loadLazyGates() {
+        const lazyFlights = {{ lazy_gate_flights | tojson }};
+        if (!lazyFlights || lazyFlights.length === 0) return;
 
-    with _file_lock:
-        existing = []
-        if os.path.exists(path):
-            existing = read_roster_file(path)
-            if existing is None:
-                raise RuntimeError(f"Saved roster for {crew_id} is unreadable. Fix or delete {path}.")
-        merged = merge_actual(existing, incoming, start, end)
-        write_roster_file(path, merged)
+        fetch('/api/today_flight_gates', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ flights: lazyFlights })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (!data.success || !data.gates) return;
 
-    logger.info(f"Saved {len(incoming)} records in window {start}..{end} for {crew_id}; total {len(merged)}")
-    return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
+            const bad = ['null', 'none', 'undefined', 'nan', ''];
 
+            Object.entries(data.gates).forEach(([key, info]) => {
+                let gate = (info && info.gate) ? String(info.gate).trim() : '';
+                let mappedGate = (info && info.mapped_gate) ? String(info.mapped_gate).trim() : '';
 
-# ========== ROUTES ==========
+                if (bad.includes(gate.toLowerCase())) gate = '';
+                if (bad.includes(mappedGate.toLowerCase())) mappedGate = '';
 
-@app.route('/')
-def index():
-    return redirect(url_for('calendar_view'))
+                if (!gate) return; // nothing to show
 
+                const el = document.querySelector(`[data-gate-key="${key}"]`);
+                if (!el) return;
 
-@app.route('/upload', methods=['GET', 'POST'])
-def upload():
-    if request.method == 'GET':
-        return render_template('upload.html')
+                // Build: raw stand (blue, .departure-stand) + optional mapped gate (white, .gate-new-label)
+                el.innerHTML = '';
 
-    if request.is_json:
-        req_data = request.get_json(silent=True)
-        if not isinstance(req_data, dict):
-            return jsonify({"success": False, "error": "Expected a JSON object"}), 400
-        data = req_data.get('data')
-        crew_id = str(req_data.get('crew_id') or OWN_CREW_ID)
-        error = None
-    else:
-        data, error = read_json_input('capture', 'pasted')
-        crew_id = (request.form.get('crew_id') or '').strip() or OWN_CREW_ID
+                const standSpan = document.createElement('span');
+                standSpan.className = 'departure-stand';
+                standSpan.textContent = gate;
+                el.appendChild(standSpan);
 
-    if error:
-        logger.error(f"Error reading input: {error}")
-        return error, 400
-    if not valid_crew_id(crew_id):
-        return "Invalid crew ID", 400
-    if not isinstance(data, list):
-        return "Expected the assignments list from GetAssignementsByUser", 400
+                if (mappedGate) {
+                    const mappedSpan = document.createElement('span');
+                    mappedSpan.className = 'gate-new-label';
+                    mappedSpan.textContent = mappedGate;
+                    el.appendChild(mappedSpan);
+                }
 
-    # Only your own upload replaces the actual roster shown on the calendar.
-    if crew_id == OWN_CREW_ID:
-        SCHEDULE_STATE["assignments"] = data
-        SCHEDULE_STATE["crew_id"] = crew_id
-
-    dates = [(a.get('StartDate') or '')[:10] for a in clean_entries(data) if a.get('StartDate')]
-    if dates:
-        try:
-            result = save_actual_window(crew_id, data, min(dates), max(dates))
-            logger.info(f"Upload saved for crew {crew_id}: {result}")
-        except (ValueError, RuntimeError) as e:
-            logger.error(f"Upload failed for crew {crew_id}: {e}")
-            if request.is_json:
-                return jsonify({"success": False, "error": str(e)}), 500
-            return str(e), 500
-
-    if request.is_json:
-        return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {crew_id}"})
-
-    return redirect(url_for('calendar_view'))
-
-
-@app.route('/upload/scheduled', methods=['POST'])
-def upload_scheduled():
-    data, error = read_json_input('scheduled_file', 'scheduled_pasted')
-    if error:
-        return error, 400
-    if not isinstance(data, list):
-        return "Expected the assignments list from GetAssignementsByUser", 400
-
-    SCHEDULE_STATE["scheduled"] = data
-    logger.info(f"Loaded scheduled roster ({len(data)} assignments)")
-    return redirect(url_for('calendar_view'))
-
-
-@app.route('/calendar')
-def calendar_view():
-    now = utc_minus_5()
-    year = request.args.get('year', type=int, default=now.year)
-    month = request.args.get('month', type=int, default=now.month)
-
-    # ?crew=<id> shows a saved colleague roster instead of your own
-    crew = request.args.get('crew')
-    if crew is not None:
-        if not valid_crew_id(crew):
-            return "Invalid crew ID", 400
-        saved = read_roster_file(colleague_path(crew))
-        if saved is None:
-            return f"No readable saved roster for {crew}", 404
-        assignments = clean_entries(saved)
-        banner = f"Displaying saved roster for {crew}"
-        view = 'colleague'
-    else:
-        assignments = None
-        banner = None
-        view = None
-
-    actual_data = load_actual()
-    has_actual = actual_data is not None
-    has_scheduled = SCHEDULE_STATE["scheduled"] is not None
-
-    # view=actual|scheduled comes from the toggle button; default is actual when loaded
-    if view != 'colleague':
-        view = request.args.get('view')
-        if view not in ('actual', 'scheduled'):
-            view = 'actual' if has_actual else 'scheduled'
-        if view == 'actual' and not has_actual:
-            view = 'scheduled'
-
-    if view == 'colleague':
-        pass  # assignments and banner already set above
-    elif view == 'actual':
-        assignments = actual_data
-        banner = "Displaying actual roster"
-    else:
-        assignments = load_scheduled_roster()
-        banner = ("Displaying scheduled roster" if has_scheduled
-                  else "Displaying scheduled, no scheduled roster loaded")
-
-    # Toggle button: switch to the other roster, keeping year and month
-    toggle_url = toggle_label = None
-    if has_actual and view != 'colleague':
-        target = 'scheduled' if view == 'actual' else 'actual'
-        args = request.args.to_dict()
-        args['view'] = target
-        toggle_url = url_for('calendar_view', **args)
-        toggle_label = "Show scheduled" if target == 'scheduled' else "Show actual"
-
-    schedule_data = transform_assignments_to_calendar_data(assignments, year, month)
-    month_calendars = [create_calendar_view_data(schedule_data[0])]
-
-    total_days = len(schedule_data[0])
-    total_assignments = sum(len(day.get('AssignementList', [])) for day in schedule_data[0])
-
-    actual_minutes = 0
-    scheduled_minutes = 0
-    for day in schedule_data[0]:
-        for assignment in clean_entries(day.get('AssignementList', [])):
-            fd = assignment.get('FlighAssignement') or {}
-            if fd and fd.get('CommercialFlightNumber') != "XXX":
-                actual_minutes += fd.get('Duration') or 0
-                scheduled_minutes += fd.get('ScheduledDuration') or 0
-
-    return render_template('calendar_view.html',
-        schedule_data=schedule_data,
-        last_fetch=None,
-        total_days=total_days,
-        total_assignments=total_assignments,
-        refresh_message=banner,
-        current_crew_id=SCHEDULE_STATE["crew_id"] or "",
-        month_names=[get_month_name(year, month)],
-        month_calendars=month_calendars,
-        current_date=now.strftime('%Y-%m-%d'),
-        current_month_index=0,
-        current_calendar_year=year,
-        current_calendar_month=month,
-        total_actual_hours=actual_minutes // 60,
-        total_actual_minutes=actual_minutes % 60,
-        total_scheduled_hours=scheduled_minutes // 60,
-        total_scheduled_minutes=scheduled_minutes % 60,
-        crew_names=crew_names,
-        lazy_gate_flights=[],
-        toggle_url=toggle_url,
-        toggle_label=toggle_label,
-    )
-
-
-@app.route('/colleague/<crew_id>/actual', methods=['POST'])
-def save_colleague_actual(crew_id):
-    if not valid_crew_id(crew_id):
-        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
-    start = request.args.get('start', '')
-    end = request.args.get('end', '')
-    try:
-        datetime.strptime(start, '%Y-%m-%d')
-        datetime.strptime(end, '%Y-%m-%d')
-    except ValueError:
-        return jsonify({'success': False, 'error': 'start and end must be YYYY-MM-DD'}), 400
-    if start > end:
-        return jsonify({'success': False, 'error': 'start is after end'}), 400
-
-    data = request.get_json(silent=True)
-    if not isinstance(data, list):
-        return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
-
-    try:
-        result = save_actual_window(crew_id, data, start, end)
-    except (ValueError, RuntimeError) as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-    return jsonify({'success': True, 'crew_id': crew_id, **result})
-
-
-@app.route('/colleague/<crew_id>')
-def read_colleague(crew_id):
-    if not valid_crew_id(crew_id):
-        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
-    saved = read_roster_file(colleague_path(crew_id))
-    if saved is None:
-        return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
-    data = clean_entries(saved)
-    dates = [(a.get('StartDate') or '')[:10] for a in data if a.get('StartDate')]
-    return jsonify({
-        'success': True,
-        'crew_id': crew_id,
-        'count': len(data),
-        'first': min(dates) if dates else None,
-        'last': max(dates) if dates else None,
-        'assignments': data,
-    })
-
-
-@app.route('/colleagues')
-def list_colleagues():
-    ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
-                 if name.endswith('.json') and valid_crew_id(name[:-5]))
-    return jsonify({'crew_ids': ids})
-
-
-@app.route('/paxlist')
-def paxlist_page():
-    pretty = json.dumps(PAX_STATE["data"], indent=2, ensure_ascii=False) if PAX_STATE["data"] else None
-    return render_template('passengers.html', pretty=pretty, crew_names=crew_names)
-
-
-@app.route('/paxlist/upload', methods=['POST'])
-def paxlist_upload():
-    data, error = read_json_input('pax_file', 'pax_pasted')
-    if error:
-        return error, 400
-    if not isinstance(data, dict):
-        return "Expected the passenger list object", 400
-
-    PAX_STATE["data"] = data
-    logger.info(f"Loaded passenger list ({len(data.get('passengers', []))} passengers)")
-    return redirect(url_for('paxlist_page'))
-
-
-if __name__ == "__main__":
-    logger.info("Starting schedule and passenger viewer (uploads only)")
-    app.run(host='0.0.0.0', port=8000, debug=False)
+                el.style.display = ''; // reveal
+            });
+        })
+        .catch(err => console.error('Gate fetch error:', err));
+    })();
+    </script>
+</body>
+</html>

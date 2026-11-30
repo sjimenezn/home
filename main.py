@@ -8,7 +8,7 @@ import os
 import json
 import logging
 from datetime import datetime, timedelta
-from flask import Flask, render_template, request, redirect, url_for
+from flask import Flask, render_template, request, redirect, url_for, jsonify
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -23,6 +23,29 @@ SCHEDULE_STATE = {
 PAX_STATE = {
     "data": None,            # response object from consulta_pasajeros
 }
+
+# Colleague rosters are saved as <crew_id>.json. On Koyeb, point DATA_DIR at a
+# persistent volume mount so the files survive redeploys.
+DATA_DIR = os.environ.get("DATA_DIR", "data")
+os.makedirs(DATA_DIR, exist_ok=True)
+
+OWN_CREW_ID = "32385184"
+
+
+def valid_crew_id(value):
+    return bool(value) and value.isdigit() and 4 <= len(value) <= 10
+
+
+def colleague_path(crew_id):
+    return os.path.join(DATA_DIR, f"{crew_id}.json")
+
+
+def load_actual():
+    """Your actual roster: the saved file if the backfill made one, else the manual upload."""
+    if os.path.exists(colleague_path(OWN_CREW_ID)):
+        with open(colleague_path(OWN_CREW_ID), encoding='utf-8') as f:
+            return json.load(f)
+    return SCHEDULE_STATE["assignments"]
 
 
 def load_crew_names():
@@ -44,6 +67,11 @@ crew_names = load_crew_names()
 
 def get_utc_minus_5():
     return datetime.utcnow() - timedelta(hours=5)
+
+
+def actual_cutoff():
+    """Latest date that counts as actual: yesterday, in Colombia time."""
+    return (get_utc_minus_5() - timedelta(days=1)).strftime('%Y-%m-%d')
 
 
 def load_scheduled_roster():
@@ -192,6 +220,14 @@ def read_json_input(file_field, text_field):
         return None, "Not valid JSON. Paste only the JSON part."
 
 
+def merge_actual(existing, incoming, start, end):
+    """Replace the entries dated start..end with incoming ones, keep the rest, sort by date."""
+    kept = [a for a in existing if not (start <= (a.get('StartDate') or '')[:10] <= end)]
+    merged = kept + incoming
+    merged.sort(key=lambda a: a.get('StartDate') or '')
+    return merged
+
+
 # ========== ROUTES ==========
 
 @app.route('/')
@@ -235,18 +271,39 @@ def calendar_view():
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
 
-    has_actual = SCHEDULE_STATE["assignments"] is not None
+    # ?crew=<id> shows a saved colleague roster instead of your own
+    crew = request.args.get('crew')
+    if crew is not None:
+        if not valid_crew_id(crew):
+            return "Invalid crew ID", 400
+        if not os.path.exists(colleague_path(crew)):
+            return f"No saved roster for {crew}", 404
+        with open(colleague_path(crew), encoding='utf-8') as f:
+            colleague_assignments = json.load(f)
+        assignments = colleague_assignments
+        banner = f"Displaying saved roster for {crew}"
+        view = 'colleague'
+    else:
+        assignments = None
+        banner = None
+        view = None
+
+    actual_data = load_actual()
+    has_actual = actual_data is not None
     has_scheduled = SCHEDULE_STATE["scheduled"] is not None
 
     # view=actual|scheduled comes from the toggle button; default is actual when loaded
-    view = request.args.get('view')
-    if view not in ('actual', 'scheduled'):
-        view = 'actual' if has_actual else 'scheduled'
-    if view == 'actual' and not has_actual:
-        view = 'scheduled'
+    if view != 'colleague':
+        view = request.args.get('view')
+        if view not in ('actual', 'scheduled'):
+            view = 'actual' if has_actual else 'scheduled'
+        if view == 'actual' and not has_actual:
+            view = 'scheduled'
 
-    if view == 'actual':
-        assignments = SCHEDULE_STATE["assignments"]
+    if view == 'colleague':
+        pass  # assignments and banner already set above
+    elif view == 'actual':
+        assignments = actual_data
         banner = "Displaying actual roster"
     else:
         assignments = load_scheduled_roster()
@@ -255,7 +312,7 @@ def calendar_view():
 
     # Toggle button: switch to the other roster, keeping year and month
     toggle_url = toggle_label = None
-    if has_actual:
+    if has_actual and view != 'colleague':
         target = 'scheduled' if view == 'actual' else 'actual'
         args = request.args.to_dict()
         args['view'] = target
@@ -299,6 +356,73 @@ def calendar_view():
         toggle_url=toggle_url,
         toggle_label=toggle_label,
     )
+
+
+@app.route('/colleague/<crew_id>/actual', methods=['POST'])
+def save_colleague_actual(crew_id):
+    if not valid_crew_id(crew_id):
+        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
+    start = request.args.get('start', '')
+    end = request.args.get('end', '')
+    try:
+        datetime.strptime(start, '%Y-%m-%d')
+        datetime.strptime(end, '%Y-%m-%d')
+    except ValueError:
+        return jsonify({'success': False, 'error': 'start and end must be YYYY-MM-DD'}), 400
+    if start > end:
+        return jsonify({'success': False, 'error': 'start is after end'}), 400
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, list):
+        return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
+
+    # Only past days count as actual: cap the window at yesterday
+    end = min(end, actual_cutoff())
+    if start > end:
+        return jsonify({'success': False, 'error': 'Window is entirely in the future'}), 400
+
+    incoming = [a for a in data if start <= (a.get('StartDate') or '')[:10] <= end]
+
+    path = colleague_path(crew_id)
+    existing = []
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            existing = json.load(f)
+
+    merged = merge_actual(existing, incoming, start, end)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(merged, f)
+
+    logger.info(f"Saved actual for {crew_id}: {start}..{end}, {len(incoming)} entries, {len(merged)} total")
+    return jsonify({'success': True, 'crew_id': crew_id, 'window': [start, end],
+                    'saved_in_window': len(incoming), 'total': len(merged)})
+
+
+@app.route('/colleague/<crew_id>')
+def read_colleague(crew_id):
+    if not valid_crew_id(crew_id):
+        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
+    path = colleague_path(crew_id)
+    if not os.path.exists(path):
+        return jsonify({'success': False, 'error': 'No saved roster'}), 404
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    dates = [(a.get('StartDate') or '')[:10] for a in data if a.get('StartDate')]
+    return jsonify({
+        'success': True,
+        'crew_id': crew_id,
+        'count': len(data),
+        'first': min(dates) if dates else None,
+        'last': max(dates) if dates else None,
+        'assignments': data,
+    })
+
+
+@app.route('/colleagues')
+def list_colleagues():
+    ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
+                 if name.endswith('.json') and valid_crew_id(name[:-5]))
+    return jsonify({'crew_ids': ids})
 
 
 @app.route('/paxlist')

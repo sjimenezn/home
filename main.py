@@ -259,23 +259,38 @@ def upload():
     if request.method == 'GET':
         return render_template('upload.html')
 
-    data, error = read_json_input('capture', 'pasted')
+    # NEW: Check if the request is coming from the automated bookmarklet (JSON)
+    if request.is_json:
+        req_data = request.get_json()
+        data = req_data.get('data')
+        crew_id = req_data.get('crew_id', OWN_CREW_ID)
+        error = None
+    else:
+        # Fallback to the manual form upload
+        data, error = read_json_input('capture', 'pasted')
+        crew_id = (request.form.get('crew_id') or '').strip() or OWN_CREW_ID
+
     if error:
         return error, 400
     if not isinstance(data, list):
         return "Expected the assignments list from GetAssignementsByUser", 400
 
     SCHEDULE_STATE["assignments"] = data
-    SCHEDULE_STATE["crew_id"] = (request.form.get('crew_id') or '').strip() or None
+    SCHEDULE_STATE["crew_id"] = crew_id
 
-    # Save the roster's dates the same way the backfill does (capped at yesterday)
+    # Save the roster's dates dynamically using the crew_id provided by the bookmarklet
     dates = [(a.get('StartDate') or '')[:10] for a in data if a and a.get('StartDate')]
     if dates:
-        result = save_actual_window(OWN_CREW_ID, data, min(dates), max(dates))
+        result = save_actual_window(crew_id, data, min(dates), max(dates))
         if result:
-            logger.info(f"Upload saved to history: {result}")
+            logger.info(f"Upload saved to history for crew {crew_id}: {result}")
 
-    logger.info(f"Loaded {len(data)} actual assignments")
+    logger.info(f"Loaded {len(data)} actual assignments for crew {crew_id}")
+
+    # If it was a bookmarklet request, return JSON. If manual, redirect to calendar.
+    if request.is_json:
+        return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {crew_id}"})
+        
     return redirect(url_for('calendar_view'))
 
 

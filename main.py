@@ -15,7 +15,6 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 
 SCHEDULE_STATE = {
-    "mode": "scheduled",     # "scheduled" or "actual"
     "scheduled": None,       # published roster (uploaded), list from GetAssignementsByUser
     "assignments": None,     # actual roster (uploaded), same format
     "crew_id": None,
@@ -212,7 +211,6 @@ def upload():
         return "Expected the assignments list from GetAssignementsByUser", 400
 
     SCHEDULE_STATE["assignments"] = data
-    SCHEDULE_STATE["mode"] = "actual"
     SCHEDULE_STATE["crew_id"] = (request.form.get('crew_id') or '').strip() or None
     logger.info(f"Loaded {len(data)} actual assignments")
     return redirect(url_for('calendar_view'))
@@ -237,12 +235,32 @@ def calendar_view():
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
 
-    if SCHEDULE_STATE["mode"] == "actual" and SCHEDULE_STATE["assignments"] is not None:
+    has_actual = SCHEDULE_STATE["assignments"] is not None
+    has_scheduled = SCHEDULE_STATE["scheduled"] is not None
+
+    # view=actual|scheduled comes from the toggle button; default is actual when loaded
+    view = request.args.get('view')
+    if view not in ('actual', 'scheduled'):
+        view = 'actual' if has_actual else 'scheduled'
+    if view == 'actual' and not has_actual:
+        view = 'scheduled'
+
+    if view == 'actual':
         assignments = SCHEDULE_STATE["assignments"]
         banner = "Displaying actual roster"
     else:
         assignments = load_scheduled_roster()
-        banner = "Displaying scheduled, no actual roster data"
+        banner = ("Displaying scheduled roster" if has_scheduled
+                  else "Displaying scheduled, no scheduled roster loaded")
+
+    # Toggle button: switch to the other roster, keeping year and month
+    toggle_url = toggle_label = None
+    if has_actual:
+        target = 'scheduled' if view == 'actual' else 'actual'
+        args = request.args.to_dict()
+        args['view'] = target
+        toggle_url = url_for('calendar_view', **args)
+        toggle_label = "Show scheduled" if target == 'scheduled' else "Show actual"
 
     schedule_data = transform_assignments_to_calendar_data(assignments, year, month)
     month_calendars = [create_calendar_view_data(schedule_data[0])]
@@ -278,6 +296,8 @@ def calendar_view():
         total_scheduled_minutes=scheduled_minutes % 60,
         crew_names=crew_names,
         lazy_gate_flights=[],
+        toggle_url=toggle_url,
+        toggle_label=toggle_label,
     )
 
 

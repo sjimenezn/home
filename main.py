@@ -9,10 +9,12 @@ import json
 import logging
 from datetime import datetime, timedelta
 from flask import Flask, render_template, request, redirect, url_for, jsonify
+from flask_cors import CORS
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 app = Flask(__name__)
+CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 
 SCHEDULE_STATE = {
     "scheduled": None,       # published roster (uploaded), list from GetAssignementsByUser
@@ -24,6 +26,8 @@ PAX_STATE = {
     "data": None,            # response object from consulta_pasajeros
 }
 
+# Colleague rosters are saved as <crew_id>.json. On Koyeb, point DATA_DIR at a
+# persistent volume mount so the files survive redeploys.
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -39,6 +43,7 @@ def colleague_path(crew_id):
 
 
 def load_actual():
+    """Your actual roster: the saved file if the backfill made one, else the manual upload."""
     if os.path.exists(colleague_path(OWN_CREW_ID)):
         with open(colleague_path(OWN_CREW_ID), encoding='utf-8') as f:
             return json.load(f)
@@ -67,6 +72,7 @@ def get_utc_minus_5():
 
 
 def actual_cutoff():
+    """Latest date that counts as actual: yesterday, in Colombia time."""
     return (get_utc_minus_5() - timedelta(days=1)).strftime('%Y-%m-%d')
 
 
@@ -199,6 +205,7 @@ def get_month_name(year, month):
 
 
 def read_json_input(file_field, text_field):
+    """Returns (data, error). Uses pasted text if present, otherwise the file."""
     pasted = (request.form.get(text_field) or '').strip()
     file = request.files.get(file_field)
 
@@ -216,6 +223,7 @@ def read_json_input(file_field, text_field):
 
 
 def merge_actual(existing, incoming, start, end):
+    """Replace the entries dated start..end with incoming ones, keep the rest, sort by date."""
     kept = [a for a in existing if not (start <= (a.get('StartDate') or '')[:10] <= end)]
     merged = kept + incoming
     merged.sort(key=lambda a: a.get('StartDate') or '')
@@ -223,6 +231,7 @@ def merge_actual(existing, incoming, start, end):
 
 
 def save_actual_window(crew_id, data, start, end):
+    """Shared by the backfill route and the upload: same filter, merge, write."""
     logger.info(f"DEBUG: save_actual_window called for {crew_id}, window {start} to {end}")
     if start > end:
         logger.warning(f"DEBUG: start date {start} is after end date {end}")
@@ -337,6 +346,7 @@ def calendar_view():
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
 
+    # ?crew=<id> shows a saved colleague roster instead of your own
     crew = request.args.get('crew')
     if crew is not None:
         if not valid_crew_id(crew):
@@ -357,6 +367,7 @@ def calendar_view():
     has_actual = actual_data is not None
     has_scheduled = SCHEDULE_STATE["scheduled"] is not None
 
+    # view=actual|scheduled comes from the toggle button; default is actual when loaded
     if view != 'colleague':
         view = request.args.get('view')
         if view not in ('actual', 'scheduled'):
@@ -365,7 +376,7 @@ def calendar_view():
             view = 'scheduled'
 
     if view == 'colleague':
-        pass
+        pass  # assignments and banner already set above
     elif view == 'actual':
         assignments = actual_data
         banner = "Displaying actual roster"
@@ -374,6 +385,7 @@ def calendar_view():
         banner = ("Displaying scheduled roster" if has_scheduled
                   else "Displaying scheduled, no scheduled roster loaded")
 
+    # Toggle button: switch to the other roster, keeping year and month
     toggle_url = toggle_label = None
     if has_actual and view != 'colleague':
         target = 'scheduled' if view == 'actual' else 'actual'

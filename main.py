@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Crew schedule and passenger list viewer. Data comes from uploads.
+Crew schedule and passenger list viewer. Data comes from uploads only.
 The app makes no calls to Avianca.
 """
 
@@ -14,13 +14,10 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 app = Flask(__name__)
 
-# Scheduled roster: the published roster that comes out on the 20th.
-# Paste the scheduled JSON here later. Empty means an empty calendar.
-SCHEDULED_ROSTER_JSON = ""
-
 SCHEDULE_STATE = {
     "mode": "scheduled",     # "scheduled" or "actual"
-    "assignments": None,     # list from GetAssignementsByUser
+    "scheduled": None,       # published roster (uploaded), list from GetAssignementsByUser
+    "assignments": None,     # actual roster (uploaded), same format
     "crew_id": None,
 }
 
@@ -51,12 +48,7 @@ def get_utc_minus_5():
 
 
 def load_scheduled_roster():
-    if SCHEDULED_ROSTER_JSON.strip():
-        try:
-            return json.loads(SCHEDULED_ROSTER_JSON)
-        except ValueError:
-            logger.error("Scheduled roster JSON is not valid")
-    return []
+    return SCHEDULE_STATE["scheduled"] or []
 
 
 def create_empty_month_data(year, month):
@@ -226,6 +218,19 @@ def upload():
     return redirect(url_for('calendar_view'))
 
 
+@app.route('/upload/scheduled', methods=['POST'])
+def upload_scheduled():
+    data, error = read_json_input('scheduled_file', 'scheduled_pasted')
+    if error:
+        return error, 400
+    if not isinstance(data, list):
+        return "Expected the assignments list from GetAssignementsByUser", 400
+
+    SCHEDULE_STATE["scheduled"] = data
+    logger.info(f"Loaded scheduled roster ({len(data)} assignments)")
+    return redirect(url_for('calendar_view'))
+
+
 @app.route('/calendar')
 def calendar_view():
     now = get_utc_minus_5()
@@ -272,6 +277,7 @@ def calendar_view():
         total_scheduled_hours=scheduled_minutes // 60,
         total_scheduled_minutes=scheduled_minutes % 60,
         crew_names=crew_names,
+        lazy_gate_flights=[],
     )
 
 

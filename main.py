@@ -24,8 +24,6 @@ PAX_STATE = {
     "data": None,            # response object from consulta_pasajeros
 }
 
-# Colleague rosters are saved as <crew_id>.json. On Koyeb, point DATA_DIR at a
-# persistent volume mount so the files survive redeploys.
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -41,7 +39,6 @@ def colleague_path(crew_id):
 
 
 def load_actual():
-    """Your actual roster: the saved file if the backfill made one, else the manual upload."""
     if os.path.exists(colleague_path(OWN_CREW_ID)):
         with open(colleague_path(OWN_CREW_ID), encoding='utf-8') as f:
             return json.load(f)
@@ -70,7 +67,6 @@ def get_utc_minus_5():
 
 
 def actual_cutoff():
-    """Latest date that counts as actual: yesterday, in Colombia time."""
     return (get_utc_minus_5() - timedelta(days=1)).strftime('%Y-%m-%d')
 
 
@@ -203,7 +199,6 @@ def get_month_name(year, month):
 
 
 def read_json_input(file_field, text_field):
-    """Returns (data, error). Uses pasted text if present, otherwise the file."""
     pasted = (request.form.get(text_field) or '').strip()
     file = request.files.get(file_field)
 
@@ -221,7 +216,6 @@ def read_json_input(file_field, text_field):
 
 
 def merge_actual(existing, incoming, start, end):
-    """Replace the entries dated start..end with incoming ones, keep the rest, sort by date."""
     kept = [a for a in existing if not (start <= (a.get('StartDate') or '')[:10] <= end)]
     merged = kept + incoming
     merged.sort(key=lambda a: a.get('StartDate') or '')
@@ -229,21 +223,33 @@ def merge_actual(existing, incoming, start, end):
 
 
 def save_actual_window(crew_id, data, start, end):
-    """Shared by the backfill route and the upload: same cap, filter, merge, write.
-    Returns None if the whole window is in the future."""
-    end = min(end, actual_cutoff())
+    logger.info(f"DEBUG: save_actual_window called for {crew_id}, window {start} to {end}")
     if start > end:
+        logger.warning(f"DEBUG: start date {start} is after end date {end}")
         return None
+    
     incoming = [a for a in data if start <= (a.get('StartDate') or '')[:10] <= end]
+    logger.info(f"DEBUG: Found {len(incoming)} incoming records matching the window")
+    
     path = colleague_path(crew_id)
     existing = []
     if os.path.exists(path):
         with open(path, encoding='utf-8') as f:
             existing = json.load(f)
+        logger.info(f"DEBUG: Found existing file with {len(existing)} records")
+    else:
+        logger.info(f"DEBUG: No existing file found at {path}. Creating new.")
+        
     merged = merge_actual(existing, incoming, start, end)
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(merged, f)
-    logger.info(f"Saved actual for {crew_id}: {start}..{end}, {len(incoming)} entries, {len(merged)} total")
+    
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(merged, f)
+        logger.info(f"DEBUG: Successfully wrote {len(merged)} total records to {path}")
+    except Exception as e:
+        logger.error(f"DEBUG: Failed to write file: {e}")
+        return None
+        
     return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
 
 
@@ -259,35 +265,53 @@ def upload():
     if request.method == 'GET':
         return render_template('upload.html')
 
-    # NEW: Check if the request is coming from the automated bookmarklet (JSON)
     if request.is_json:
+        logger.info("DEBUG: Received JSON request from bookmarklet")
         req_data = request.get_json()
         data = req_data.get('data')
         crew_id = req_data.get('crew_id', OWN_CREW_ID)
         error = None
+        
+        if data and len(data) > 0:
+            logger.info(f"DEBUG: Payload contains {len(data)} items.")
+            logger.info(f"DEBUG: First item StartDate: {data[0].get('StartDate')}")
+        else:
+            logger.warning("DEBUG: Payload is empty or not a list")
+            
     else:
-        # Fallback to the manual form upload
+        logger.info("DEBUG: Received Form request (manual upload)")
         data, error = read_json_input('capture', 'pasted')
         crew_id = (request.form.get('crew_id') or '').strip() or OWN_CREW_ID
 
     if error:
+        logger.error(f"DEBUG: Error reading input: {error}")
         return error, 400
     if not isinstance(data, list):
+        logger.error("DEBUG: Data is not a list")
         return "Expected the assignments list from GetAssignementsByUser", 400
 
     SCHEDULE_STATE["assignments"] = data
     SCHEDULE_STATE["crew_id"] = crew_id
 
-    # Save the roster's dates dynamically using the crew_id provided by the bookmarklet
-    dates = [(a.get('StartDate') or '')[:10] for a in data if a and a.get('StartDate')]
-    if dates:
-        result = save_actual_window(crew_id, data, min(dates), max(dates))
-        if result:
-            logger.info(f"Upload saved to history for crew {crew_id}: {result}")
+    if data:
+        dates = [(a.get('StartDate') or '')[:10] for a in data if a and a.get('StartDate')]
+        logger.info(f"DEBUG: Extracted {len(dates)} valid date strings. Sample: {dates[:3]}")
+        
+        if dates:
+            start_date = min(dates)
+            end_date = max(dates)
+            logger.info(f"DEBUG: Calculated save window: {start_date} to {end_date}")
+            
+            result = save_actual_window(crew_id, data, start_date, end_date)
+            if result:
+                logger.info(f"Upload saved to history for crew {crew_id}: {result}")
+            else:
+                logger.warning("DEBUG: save_actual_window returned None (check logs above)")
+        else:
+            logger.warning("DEBUG: No valid dates found in the payload")
 
     logger.info(f"Loaded {len(data)} actual assignments for crew {crew_id}")
 
-    # If it was a bookmarklet request, return JSON. If manual, redirect to calendar.
     if request.is_json:
         return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {crew_id}"})
         
@@ -313,7 +337,6 @@ def calendar_view():
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
 
-    # ?crew=<id> shows a saved colleague roster instead of your own
     crew = request.args.get('crew')
     if crew is not None:
         if not valid_crew_id(crew):
@@ -334,7 +357,6 @@ def calendar_view():
     has_actual = actual_data is not None
     has_scheduled = SCHEDULE_STATE["scheduled"] is not None
 
-    # view=actual|scheduled comes from the toggle button; default is actual when loaded
     if view != 'colleague':
         view = request.args.get('view')
         if view not in ('actual', 'scheduled'):
@@ -343,7 +365,7 @@ def calendar_view():
             view = 'scheduled'
 
     if view == 'colleague':
-        pass  # assignments and banner already set above
+        pass
     elif view == 'actual':
         assignments = actual_data
         banner = "Displaying actual roster"
@@ -352,7 +374,6 @@ def calendar_view():
         banner = ("Displaying scheduled roster" if has_scheduled
                   else "Displaying scheduled, no scheduled roster loaded")
 
-    # Toggle button: switch to the other roster, keeping year and month
     toggle_url = toggle_label = None
     if has_actual and view != 'colleague':
         target = 'scheduled' if view == 'actual' else 'actual'

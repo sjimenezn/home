@@ -228,6 +228,25 @@ def merge_actual(existing, incoming, start, end):
     return merged
 
 
+def save_actual_window(crew_id, data, start, end):
+    """Shared by the backfill route and the upload: same cap, filter, merge, write.
+    Returns None if the whole window is in the future."""
+    end = min(end, actual_cutoff())
+    if start > end:
+        return None
+    incoming = [a for a in data if start <= (a.get('StartDate') or '')[:10] <= end]
+    path = colleague_path(crew_id)
+    existing = []
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            existing = json.load(f)
+    merged = merge_actual(existing, incoming, start, end)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(merged, f)
+    logger.info(f"Saved actual for {crew_id}: {start}..{end}, {len(incoming)} entries, {len(merged)} total")
+    return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
+
+
 # ========== ROUTES ==========
 
 @app.route('/')
@@ -248,6 +267,14 @@ def upload():
 
     SCHEDULE_STATE["assignments"] = data
     SCHEDULE_STATE["crew_id"] = (request.form.get('crew_id') or '').strip() or None
+
+    # Save the roster's dates the same way the backfill does (capped at yesterday)
+    dates = [(a.get('StartDate') or '')[:10] for a in data if a and a.get('StartDate')]
+    if dates:
+        result = save_actual_window(OWN_CREW_ID, data, min(dates), max(dates))
+        if result:
+            logger.info(f"Upload saved to history: {result}")
+
     logger.info(f"Loaded {len(data)} actual assignments")
     return redirect(url_for('calendar_view'))
 
@@ -376,26 +403,10 @@ def save_colleague_actual(crew_id):
     if not isinstance(data, list):
         return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
 
-    # Only past days count as actual: cap the window at yesterday
-    end = min(end, actual_cutoff())
-    if start > end:
+    result = save_actual_window(crew_id, data, start, end)
+    if result is None:
         return jsonify({'success': False, 'error': 'Window is entirely in the future'}), 400
-
-    incoming = [a for a in data if start <= (a.get('StartDate') or '')[:10] <= end]
-
-    path = colleague_path(crew_id)
-    existing = []
-    if os.path.exists(path):
-        with open(path, encoding='utf-8') as f:
-            existing = json.load(f)
-
-    merged = merge_actual(existing, incoming, start, end)
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(merged, f)
-
-    logger.info(f"Saved actual for {crew_id}: {start}..{end}, {len(incoming)} entries, {len(merged)} total")
-    return jsonify({'success': True, 'crew_id': crew_id, 'window': [start, end],
-                    'saved_in_window': len(incoming), 'total': len(merged)})
+    return jsonify({'success': True, 'crew_id': crew_id, **result})
 
 
 @app.route('/colleague/<crew_id>')

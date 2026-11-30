@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 """
 Crew schedule and passenger list viewer. Data comes from uploads only.
@@ -22,25 +23,27 @@ CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 SCHEDULE_STATE = {
     "scheduled": None,       # published roster (uploaded), list from GetAssignementsByUser
     "assignments": None,     # actual roster (uploaded), same format
-    "crew_id": None,
+    "crew_id": None,         # FULL_ID of the "own" crew
 }
 
-PAX_STATE = {
-    "data": None,            # response object from consulta_pasajeros
-}
+PAX_STATE = {"data": None}
 
-# Colleague rosters are saved as <crew_id>.json. On Koyeb, point DATA_DIR at a
+# Colleague rosters are saved as <FULL_ID>.json. On Koyeb, point DATA_DIR at a
 # persistent volume mount so the files survive redeploys.
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
-OWN_CREW_ID = "32385184"
+# FULL_ID = the cédula the page expects (e.g. "1032385184"). Keys everything:
+#           filenames, /calendar?crew=, SCHEDULE_STATE.
+# UNIQUE_ID = Avianca's internal id (e.g. "32385184"). Never keys anything;
+#           only recorded in id_map.json so we know the pairing.
+OWN_FULL_ID = "1032385184"
 
-# Serializes read-merge-write on roster files within this process.
 _file_lock = threading.Lock()
+_id_map_lock = threading.Lock()
 
-# ---- Pending request queue (Mac poller pulls from here) ----
-PENDING = {}                 # id -> {"id","crew_id","date","status","created","claimed_at"}
+# ---- Pending request queue ----
+PENDING = {}
 _pending_lock = threading.Lock()
 
 
@@ -49,7 +52,7 @@ def utc_minus_5():
 
 
 def valid_crew_id(value):
-    return bool(value) and value.isdigit() and 4 <= len(value) <= 10
+    return bool(value) and str(value).isdigit() and 4 <= len(str(value)) <= 10
 
 
 def colleague_path(crew_id):
@@ -57,14 +60,12 @@ def colleague_path(crew_id):
 
 
 def clean_entries(data):
-    """Keep only dict entries. A null or non-dict item in a payload is skipped, not a crash."""
     if not isinstance(data, list):
         return []
     return [a for a in data if isinstance(a, dict)]
 
 
 def read_roster_file(path):
-    """Returns the parsed list, or None if the file is missing or unreadable."""
     try:
         with open(path, encoding='utf-8') as f:
             return json.load(f)
@@ -76,7 +77,6 @@ def read_roster_file(path):
 
 
 def write_roster_file(path, data):
-    """Write to a temp file, then swap it in, so readers never see a partial file."""
     fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -90,9 +90,86 @@ def write_roster_file(path, data):
         raise
 
 
+# ---- id_map: FULL_ID -> UNIQUE_ID ----
+
+ID_MAP_PATH = os.path.join(DATA_DIR, "id_map.json")
+
+
+def read_id_map():
+    try:
+        with open(ID_MAP_PATH, encoding='utf-8') as f:
+            m = json.load(f)
+            return m if isinstance(m, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        logger.error(f"id_map unreadable: {e}")
+        return {}
+
+
+def write_id_map(m):
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(m, f, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, ID_MAP_PATH)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def remember_ids(full_id, unique_id):
+    """Record FULL_ID -> UNIQUE_ID and migrate the roster file if needed."""
+    if not valid_crew_id(full_id):
+        return
+    unique_id = str(unique_id or "").strip()
+    if not (unique_id.isdigit() and 4 <= len(unique_id) <= 10):
+        return
+
+    with _id_map_lock:
+        m = read_id_map()
+        if m.get(full_id) == unique_id:
+            pass
+        else:
+            m[full_id] = unique_id
+            write_id_map(m)
+
+    # One-time migration: a roster saved under UNIQUE_ID moves to FULL_ID.
+    old_path = colleague_path(unique_id)
+    new_path = colleague_path(full_id)
+    if os.path.exists(old_path) and not os.path.exists(new_path):
+        try:
+            os.replace(old_path, new_path)
+            logger.info(f"Migrated roster {unique_id}.json -> {full_id}.json")
+        except OSError as e:
+            logger.error(f"Migration failed {old_path} -> {new_path}: {e}")
+
+
+def read_roster_with_fallback(full_id):
+    """Read roster for FULL_ID, falling back to its UNIQUE_ID file once, migrating on read."""
+    saved = read_roster_file(colleague_path(full_id))
+    if saved is not None:
+        return saved
+    alt = read_id_map().get(full_id)
+    if not alt:
+        return None
+    saved = read_roster_file(colleague_path(alt))
+    if saved is None:
+        return None
+    try:
+        write_roster_file(colleague_path(full_id), saved)
+        os.replace(colleague_path(alt), colleague_path(alt) + ".bak")
+        logger.info(f"Read-migration: {alt}.json -> {full_id}.json")
+    except OSError as e:
+        logger.error(f"Read-migration failed: {e}")
+    return saved
+
+
 def load_actual():
-    """Your actual roster: the saved file if it exists and is readable, else the manual upload."""
-    saved = read_roster_file(colleague_path(OWN_CREW_ID))
+    saved = read_roster_with_fallback(OWN_FULL_ID)
     if saved is not None:
         return clean_entries(saved)
     return SCHEDULE_STATE["assignments"]
@@ -163,7 +240,6 @@ def transform_assignments_to_calendar_data(assignments_data, year, month):
 
 
 def create_calendar_view_data(month_data):
-    """Returns 42 cells. None marks days outside the month; the template draws them as blank."""
     if not month_data or not isinstance(month_data, list):
         return []
 
@@ -245,17 +321,14 @@ def get_month_name(year, month):
 
 
 def read_json_input(file_field, text_field):
-    """Returns (data, error). Uses pasted text if present, otherwise the file."""
     pasted = (request.form.get(text_field) or '').strip()
     file = request.files.get(file_field)
-
     if pasted:
         raw = pasted
     elif file and file.filename:
         raw = file.read().decode('utf-8', errors='replace').strip()
     else:
         return None, "Paste the JSON or choose a file"
-
     try:
         return json.loads(raw), None
     except ValueError:
@@ -263,77 +336,64 @@ def read_json_input(file_field, text_field):
 
 
 def merge_actual(existing, incoming, start, end):
-    """Replace the entries dated start..end with incoming ones, keep the rest, sort by date."""
     kept = [a for a in clean_entries(existing) if not (start <= (a.get('StartDate') or '')[:10] <= end)]
     merged = kept + incoming
     merged.sort(key=lambda a: a.get('StartDate') or '')
     return merged
 
 
-def save_actual_window(crew_id, data, start, end):
-    """Shared by the backfill route and the upload: same filter, merge, write.
-
-    Raises ValueError for a bad window and RuntimeError if the existing file
-    can't be read. In the second case the file is left untouched.
-    """
+def save_actual_window(full_id, data, start, end):
     if start > end:
         raise ValueError("start is after end")
-
     incoming = [a for a in clean_entries(data) if start <= (a.get('StartDate') or '')[:10] <= end]
-    path = colleague_path(crew_id)
-
+    path = colleague_path(full_id)
     with _file_lock:
         existing = []
         if os.path.exists(path):
             existing = read_roster_file(path)
             if existing is None:
-                raise RuntimeError(f"Saved roster for {crew_id} is unreadable. Fix or delete {path}.")
+                raise RuntimeError(f"Saved roster for {full_id} is unreadable. Fix or delete {path}.")
         merged = merge_actual(existing, incoming, start, end)
         write_roster_file(path, merged)
-
-    logger.info(f"Saved {len(incoming)} records in window {start}..{end} for {crew_id}; total {len(merged)}")
+    logger.info(f"Saved {len(incoming)} records in {start}..{end} for {full_id}; total {len(merged)}")
     return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
 
 
-# ---- Pending-request helpers ----
+# ---- Request queue helpers ----
 
 def month_has_data(assignments, year, month):
-    """True if any assignment in the list falls in (year, month)."""
     if not assignments:
         return False
     want = f"{year:04d}-{month:02d}"
     for a in clean_entries(assignments):
-        d = (a.get('StartDate') or '')[:7]
-        if d == want:
+        if (a.get('StartDate') or '')[:7] == want:
             return True
     return False
 
 
 def should_request(assignments, year, month, now):
-    """Current/future month: always request. Past month: only if we have no data."""
     if (year, month) >= (now.year, now.month):
         return True
     return not month_has_data(assignments, year, month)
 
 
-def enqueue_request(crew_id, month_start):
-    """Idempotent per (crew_id, month_start). month_start = 'YYYY-MM-01'."""
+def enqueue_request(full_id, month_start):
     with _pending_lock:
         for job in PENDING.values():
-            if (job["crew_id"] == crew_id
+            if (job["crew_id"] == full_id
                     and job["date"] == month_start
                     and job["status"] in ("pending", "claimed")):
                 return job
         job = {
             "id": uuid.uuid4().hex,
-            "crew_id": crew_id,
+            "crew_id": full_id,           # FULL_ID
             "date": month_start,
             "status": "pending",
             "created": utc_minus_5().isoformat(),
             "claimed_at": None,
         }
         PENDING[job["id"]] = job
-        logger.info(f"Queued request {job['id']} crew={crew_id} date={month_start}")
+        logger.info(f"Queued request {job['id']} FULL_ID={full_id} month={month_start}")
         return job
 
 
@@ -359,37 +419,41 @@ def upload():
         return render_template('upload.html')
 
     request_id = None
+    unique_id = None
     if request.is_json:
         req_data = request.get_json(silent=True)
         if not isinstance(req_data, dict):
             return jsonify({"success": False, "error": "Expected a JSON object"}), 400
         data = req_data.get('data')
-        crew_id = str(req_data.get('crew_id') or OWN_CREW_ID)
+        full_id = str(req_data.get('crew_id') or OWN_FULL_ID)
+        unique_id = req_data.get('unique_id')
         request_id = req_data.get('request_id')
         error = None
     else:
         data, error = read_json_input('capture', 'pasted')
-        crew_id = (request.form.get('crew_id') or '').strip() or OWN_CREW_ID
+        full_id = (request.form.get('crew_id') or '').strip() or OWN_FULL_ID
 
     if error:
         logger.error(f"Error reading input: {error}")
         return error, 400
-    if not valid_crew_id(crew_id):
+    if not valid_crew_id(full_id):
         return "Invalid crew ID", 400
     if not isinstance(data, list):
         return "Expected the assignments list from GetAssignementsByUser", 400
 
-    if crew_id == OWN_CREW_ID:
+    remember_ids(full_id, unique_id)
+
+    if full_id == OWN_FULL_ID:
         SCHEDULE_STATE["assignments"] = data
-        SCHEDULE_STATE["crew_id"] = crew_id
+        SCHEDULE_STATE["crew_id"] = full_id
 
     dates = [(a.get('StartDate') or '')[:10] for a in clean_entries(data) if a.get('StartDate')]
     if dates:
         try:
-            result = save_actual_window(crew_id, data, min(dates), max(dates))
-            logger.info(f"Upload saved for crew {crew_id}: {result}")
+            result = save_actual_window(full_id, data, min(dates), max(dates))
+            logger.info(f"Upload saved for FULL_ID {full_id}: {result}")
         except (ValueError, RuntimeError) as e:
-            logger.error(f"Upload failed for crew {crew_id}: {e}")
+            logger.error(f"Upload failed for FULL_ID {full_id}: {e}")
             if request.is_json:
                 return jsonify({"success": False, "error": str(e)}), 500
             return str(e), 500
@@ -397,8 +461,7 @@ def upload():
     close_request(request_id)
 
     if request.is_json:
-        return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {crew_id}"})
-
+        return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {full_id}"})
     return redirect(url_for('calendar_view'))
 
 
@@ -409,7 +472,6 @@ def upload_scheduled():
         return error, 400
     if not isinstance(data, list):
         return "Expected the assignments list from GetAssignementsByUser", 400
-
     SCHEDULE_STATE["scheduled"] = data
     logger.info(f"Loaded scheduled roster ({len(data)} assignments)")
     return redirect(url_for('calendar_view'))
@@ -417,7 +479,6 @@ def upload_scheduled():
 
 @app.route('/requests/pending')
 def requests_pending():
-    """The Mac polls this. Atomically claims the oldest pending job."""
     with _pending_lock:
         pending = sorted(
             (j for j in PENDING.values() if j["status"] == "pending"),
@@ -444,7 +505,6 @@ def request_status(req_id):
 
 @app.route('/requests/<req_id>/complete', methods=['POST'])
 def requests_complete(req_id):
-    """The Mac calls this if the bookmarklet failed. Success path is /upload with request_id."""
     with _pending_lock:
         job = PENDING.get(req_id)
         if not job:
@@ -456,7 +516,6 @@ def requests_complete(req_id):
 
 @app.route('/requests/<req_id>/requeue', methods=['POST'])
 def requests_requeue(req_id):
-    """Put a stuck claimed job back to pending (Mac crashed / timeout)."""
     with _pending_lock:
         job = PENDING.get(req_id)
         if not job:
@@ -472,12 +531,11 @@ def calendar_view():
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
 
-    # ?crew=<id> shows a saved colleague roster instead of your own
     crew = request.args.get('crew')
     if crew is not None:
         if not valid_crew_id(crew):
             return "Invalid crew ID", 400
-        saved = read_roster_file(colleague_path(crew))
+        saved = read_roster_with_fallback(crew)
         if saved is None:
             return f"No readable saved roster for {crew}", 404
         assignments = clean_entries(saved)
@@ -532,15 +590,14 @@ def calendar_view():
                 actual_minutes += fd.get('Duration') or 0
                 scheduled_minutes += fd.get('ScheduledDuration') or 0
 
-    # ---- Fetch/cache banner + pending request ----
     data_in_month = month_has_data(assignments, year, month)
     request_needed = should_request(assignments, year, month, now)
     pending_request_id = None
     fetch_banner = None
 
     if request_needed:
-        req_crew = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_CREW_ID)
-        job = enqueue_request(req_crew, f"{year:04d}-{month:02d}-01")
+        req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_FULL_ID)
+        job = enqueue_request(req_full_id, f"{year:04d}-{month:02d}-01")
         pending_request_id = job["id"]
         if data_in_month:
             fetch_banner = f"Refreshing {get_month_name(year, month)} from the Mac…"
@@ -589,11 +646,9 @@ def save_colleague_actual(crew_id):
         return jsonify({'success': False, 'error': 'start and end must be YYYY-MM-DD'}), 400
     if start > end:
         return jsonify({'success': False, 'error': 'start is after end'}), 400
-
     data = request.get_json(silent=True)
     if not isinstance(data, list):
         return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
-
     try:
         result = save_actual_window(crew_id, data, start, end)
     except (ValueError, RuntimeError) as e:
@@ -605,7 +660,7 @@ def save_colleague_actual(crew_id):
 def read_colleague(crew_id):
     if not valid_crew_id(crew_id):
         return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
-    saved = read_roster_file(colleague_path(crew_id))
+    saved = read_roster_with_fallback(crew_id)
     if saved is None:
         return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
     data = clean_entries(saved)
@@ -623,7 +678,7 @@ def read_colleague(crew_id):
 @app.route('/colleagues')
 def list_colleagues():
     ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
-                 if name.endswith('.json') and valid_crew_id(name[:-5]))
+                 if name.endswith('.json') and name[:-5] != 'id_map' and valid_crew_id(name[:-5]))
     return jsonify({'crew_ids': ids})
 
 
@@ -640,7 +695,6 @@ def paxlist_upload():
         return error, 400
     if not isinstance(data, dict):
         return "Expected the passenger list object", 400
-
     PAX_STATE["data"] = data
     logger.info(f"Loaded passenger list ({len(data.get('passengers', []))} passengers)")
     return redirect(url_for('paxlist_page'))

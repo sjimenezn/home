@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html>
 <head>
@@ -178,7 +179,6 @@
             margin: 8px 0; font-weight: 600; text-align: center; font-size: 0.99em;
             width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-        /* NEW: fetch / cache banner */
         .fetch-banner {
             padding: 12px; border-radius: 5px; margin: 10px 0; font-weight: 600;
             text-align: center; font-size: 1.1em; width: 100%;
@@ -406,7 +406,7 @@
 
     function reloadWithMyId() {
         document.getElementById('loadingOverlay').style.display = 'flex';
-        fetch('/update_crew_id?crew_id=32385184')
+        fetch('/update_crew_id?crew_id=1032385184')
             .then(() => window.location.reload())
             .catch(err => {
                 alert('Error: ' + err);
@@ -482,7 +482,6 @@
         window.location.href = url.toString();
     }
 
-    // Refresh = reload the page; the route re-enqueues a request if this month needs one.
     function refreshCurrentMonth() {
         const floatingBtn = document.querySelector('.floating-button');
         floatingBtn.classList.add('loading');
@@ -496,7 +495,6 @@
             document.getElementById('loadingOverlay').style.display = 'none';
         }, 500);
 
-        // If we're waiting on a Mac fetch, poll its status and reload when it lands.
         const banner = document.querySelector('.fetch-banner[data-request-id]');
         if (banner) {
             const reqId = banner.getAttribute('data-request-id');
@@ -511,7 +509,6 @@
                     })
                     .catch(() => {});
             }, 3000);
-            // safety: stop polling after 5 minutes
             setTimeout(() => clearInterval(t), 5 * 60 * 1000);
         }
     });

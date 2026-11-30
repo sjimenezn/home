@@ -703,6 +703,7 @@
                 <div class="nav-center">
                     <a href="/" class="nav-button">Schedule View</a>
                     <a href="/calendar" class="nav-button active">Calendar View</a>
+                    {% if toggle_url %}<a href="{{ toggle_url }}" class="nav-button">{{ toggle_label }}</a>{% endif %}
                     <a href="/pdf" class="nav-button">PDF Download</a>
                     <a href="/flight_details" class="nav-button">Flight Search</a>
                 </div>

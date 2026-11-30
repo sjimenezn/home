@@ -6,6 +6,7 @@ The app makes no calls to Avianca.
 
 import os
 import json
+import uuid
 import logging
 import tempfile
 import threading
@@ -37,6 +38,10 @@ OWN_CREW_ID = "32385184"
 
 # Serializes read-merge-write on roster files within this process.
 _file_lock = threading.Lock()
+
+# ---- Pending request queue (Mac poller pulls from here) ----
+PENDING = {}                 # id -> {"id","crew_id","date","status","created","claimed_at"}
+_pending_lock = threading.Lock()
 
 
 def utc_minus_5():
@@ -290,6 +295,57 @@ def save_actual_window(crew_id, data, start, end):
     return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
 
 
+# ---- Pending-request helpers ----
+
+def month_has_data(assignments, year, month):
+    """True if any assignment in the list falls in (year, month)."""
+    if not assignments:
+        return False
+    want = f"{year:04d}-{month:02d}"
+    for a in clean_entries(assignments):
+        d = (a.get('StartDate') or '')[:7]
+        if d == want:
+            return True
+    return False
+
+
+def should_request(assignments, year, month, now):
+    """Current/future month: always request. Past month: only if we have no data."""
+    if (year, month) >= (now.year, now.month):
+        return True
+    return not month_has_data(assignments, year, month)
+
+
+def enqueue_request(crew_id, month_start):
+    """Idempotent per (crew_id, month_start). month_start = 'YYYY-MM-01'."""
+    with _pending_lock:
+        for job in PENDING.values():
+            if (job["crew_id"] == crew_id
+                    and job["date"] == month_start
+                    and job["status"] in ("pending", "claimed")):
+                return job
+        job = {
+            "id": uuid.uuid4().hex,
+            "crew_id": crew_id,
+            "date": month_start,
+            "status": "pending",
+            "created": utc_minus_5().isoformat(),
+            "claimed_at": None,
+        }
+        PENDING[job["id"]] = job
+        logger.info(f"Queued request {job['id']} crew={crew_id} date={month_start}")
+        return job
+
+
+def close_request(request_id):
+    if not request_id:
+        return
+    with _pending_lock:
+        job = PENDING.get(request_id)
+        if job:
+            job["status"] = "done"
+
+
 # ========== ROUTES ==========
 
 @app.route('/')
@@ -302,12 +358,14 @@ def upload():
     if request.method == 'GET':
         return render_template('upload.html')
 
+    request_id = None
     if request.is_json:
         req_data = request.get_json(silent=True)
         if not isinstance(req_data, dict):
             return jsonify({"success": False, "error": "Expected a JSON object"}), 400
         data = req_data.get('data')
         crew_id = str(req_data.get('crew_id') or OWN_CREW_ID)
+        request_id = req_data.get('request_id')
         error = None
     else:
         data, error = read_json_input('capture', 'pasted')
@@ -321,7 +379,6 @@ def upload():
     if not isinstance(data, list):
         return "Expected the assignments list from GetAssignementsByUser", 400
 
-    # Only your own upload replaces the actual roster shown on the calendar.
     if crew_id == OWN_CREW_ID:
         SCHEDULE_STATE["assignments"] = data
         SCHEDULE_STATE["crew_id"] = crew_id
@@ -336,6 +393,8 @@ def upload():
             if request.is_json:
                 return jsonify({"success": False, "error": str(e)}), 500
             return str(e), 500
+
+    close_request(request_id)
 
     if request.is_json:
         return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {crew_id}"})
@@ -354,6 +413,57 @@ def upload_scheduled():
     SCHEDULE_STATE["scheduled"] = data
     logger.info(f"Loaded scheduled roster ({len(data)} assignments)")
     return redirect(url_for('calendar_view'))
+
+
+@app.route('/requests/pending')
+def requests_pending():
+    """The Mac polls this. Atomically claims the oldest pending job."""
+    with _pending_lock:
+        pending = sorted(
+            (j for j in PENDING.values() if j["status"] == "pending"),
+            key=lambda j: j["created"],
+        )
+        if not pending:
+            return jsonify({"request": None})
+        job = pending[0]
+        job["status"] = "claimed"
+        job["claimed_at"] = utc_minus_5().isoformat()
+        return jsonify({"request": {
+            "id": job["id"], "crew_id": job["crew_id"], "date": job["date"]
+        }})
+
+
+@app.route('/requests/<req_id>')
+def request_status(req_id):
+    with _pending_lock:
+        job = PENDING.get(req_id)
+        if not job:
+            return jsonify({"success": False, "error": "unknown"}), 404
+        return jsonify({"success": True, "status": job["status"]})
+
+
+@app.route('/requests/<req_id>/complete', methods=['POST'])
+def requests_complete(req_id):
+    """The Mac calls this if the bookmarklet failed. Success path is /upload with request_id."""
+    with _pending_lock:
+        job = PENDING.get(req_id)
+        if not job:
+            return jsonify({"success": False, "error": "unknown request"}), 404
+        body = request.get_json(silent=True) or {}
+        job["status"] = "error" if body.get("error") else "done"
+    return jsonify({"success": True})
+
+
+@app.route('/requests/<req_id>/requeue', methods=['POST'])
+def requests_requeue(req_id):
+    """Put a stuck claimed job back to pending (Mac crashed / timeout)."""
+    with _pending_lock:
+        job = PENDING.get(req_id)
+        if not job:
+            return jsonify({"success": False, "error": "unknown request"}), 404
+        job["status"] = "pending"
+        job["claimed_at"] = None
+    return jsonify({"success": True})
 
 
 @app.route('/calendar')
@@ -382,7 +492,6 @@ def calendar_view():
     has_actual = actual_data is not None
     has_scheduled = SCHEDULE_STATE["scheduled"] is not None
 
-    # view=actual|scheduled comes from the toggle button; default is actual when loaded
     if view != 'colleague':
         view = request.args.get('view')
         if view not in ('actual', 'scheduled'):
@@ -391,7 +500,7 @@ def calendar_view():
             view = 'scheduled'
 
     if view == 'colleague':
-        pass  # assignments and banner already set above
+        pass
     elif view == 'actual':
         assignments = actual_data
         banner = "Displaying actual roster"
@@ -400,7 +509,6 @@ def calendar_view():
         banner = ("Displaying scheduled roster" if has_scheduled
                   else "Displaying scheduled, no scheduled roster loaded")
 
-    # Toggle button: switch to the other roster, keeping year and month
     toggle_url = toggle_label = None
     if has_actual and view != 'colleague':
         target = 'scheduled' if view == 'actual' else 'actual'
@@ -424,6 +532,23 @@ def calendar_view():
                 actual_minutes += fd.get('Duration') or 0
                 scheduled_minutes += fd.get('ScheduledDuration') or 0
 
+    # ---- Fetch/cache banner + pending request ----
+    data_in_month = month_has_data(assignments, year, month)
+    request_needed = should_request(assignments, year, month, now)
+    pending_request_id = None
+    fetch_banner = None
+
+    if request_needed:
+        req_crew = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_CREW_ID)
+        job = enqueue_request(req_crew, f"{year:04d}-{month:02d}-01")
+        pending_request_id = job["id"]
+        if data_in_month:
+            fetch_banner = f"Refreshing {get_month_name(year, month)} from the Mac…"
+        else:
+            fetch_banner = f"Fetching {get_month_name(year, month)} from the Mac…"
+    else:
+        fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)}"
+
     return render_template('calendar_view.html',
         schedule_data=schedule_data,
         last_fetch=None,
@@ -445,6 +570,9 @@ def calendar_view():
         lazy_gate_flights=[],
         toggle_url=toggle_url,
         toggle_label=toggle_label,
+        fetch_banner=fetch_banner,
+        fetch_is_live=bool(request_needed),
+        pending_request_id=pending_request_id or "",
     )
 
 

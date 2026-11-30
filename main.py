@@ -7,7 +7,9 @@ The app makes no calls to Avianca.
 import os
 import json
 import logging
-from datetime import datetime, timedelta
+import tempfile
+import threading
+from datetime import datetime, timedelta, timezone
 from flask import Flask, render_template, request, redirect, url_for, jsonify
 from flask_cors import CORS
 
@@ -33,6 +35,13 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 OWN_CREW_ID = "32385184"
 
+# Serializes read-merge-write on roster files within this process.
+_file_lock = threading.Lock()
+
+
+def utc_minus_5():
+    return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=5)
+
 
 def valid_crew_id(value):
     return bool(value) and value.isdigit() and 4 <= len(value) <= 10
@@ -42,11 +51,45 @@ def colleague_path(crew_id):
     return os.path.join(DATA_DIR, f"{crew_id}.json")
 
 
-def load_actual():
-    """Your actual roster: the saved file if the backfill made one, else the manual upload."""
-    if os.path.exists(colleague_path(OWN_CREW_ID)):
-        with open(colleague_path(OWN_CREW_ID), encoding='utf-8') as f:
+def clean_entries(data):
+    """Keep only dict entries. A null or non-dict item in a payload is skipped, not a crash."""
+    if not isinstance(data, list):
+        return []
+    return [a for a in data if isinstance(a, dict)]
+
+
+def read_roster_file(path):
+    """Returns the parsed list, or None if the file is missing or unreadable."""
+    try:
+        with open(path, encoding='utf-8') as f:
             return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        logger.error(f"Could not read {path}: {e}")
+        return None
+
+
+def write_roster_file(path, data):
+    """Write to a temp file, then swap it in, so readers never see a partial file."""
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def load_actual():
+    """Your actual roster: the saved file if it exists and is readable, else the manual upload."""
+    saved = read_roster_file(colleague_path(OWN_CREW_ID))
+    if saved is not None:
+        return clean_entries(saved)
     return SCHEDULE_STATE["assignments"]
 
 
@@ -65,15 +108,6 @@ def load_crew_names():
     return []
 
 crew_names = load_crew_names()
-
-
-def get_utc_minus_5():
-    return datetime.utcnow() - timedelta(hours=5)
-
-
-def actual_cutoff():
-    """Latest date that counts as actual: yesterday, in Colombia time."""
-    return (get_utc_minus_5() - timedelta(days=1)).strftime('%Y-%m-%d')
 
 
 def load_scheduled_roster():
@@ -100,8 +134,8 @@ def transform_assignments_to_calendar_data(assignments_data, year, month):
     last_day = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
 
     days_dict = {}
-    for assignment in assignments_data:
-        if assignment and assignment.get('StartDate'):
+    for assignment in clean_entries(assignments_data):
+        if assignment.get('StartDate'):
             try:
                 date_str = assignment['StartDate'][:10]
                 date_obj = datetime.strptime(date_str, '%Y-%m-%d')
@@ -109,7 +143,7 @@ def transform_assignments_to_calendar_data(assignments_data, year, month):
                     if date_str not in days_dict:
                         days_dict[date_str] = {'StartDate': assignment['StartDate'], 'Dem': '', 'AssignementList': []}
                     days_dict[date_str]['AssignementList'].append(assignment)
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError):
                 continue
 
     month_data = []
@@ -124,6 +158,7 @@ def transform_assignments_to_calendar_data(assignments_data, year, month):
 
 
 def create_calendar_view_data(month_data):
+    """Returns 42 cells. None marks days outside the month; the template draws them as blank."""
     if not month_data or not isinstance(month_data, list):
         return []
 
@@ -147,9 +182,9 @@ def create_calendar_view_data(month_data):
         calendar_day = None
 
         for day_data in month_data:
-            if day_data and day_data.get('StartDate', '').startswith(date_str):
+            if day_data and (day_data.get('StartDate') or '').startswith(date_str):
                 assignments = []
-                for assignment in day_data.get('AssignementList', []):
+                for assignment in clean_entries(day_data.get('AssignementList', [])):
                     flight_data = assignment.get('FlighAssignement')
                     if flight_data and flight_data.get('CommercialFlightNumber') != "XXX":
                         raw_stand = flight_data.get('DepartureStand')
@@ -224,41 +259,34 @@ def read_json_input(file_field, text_field):
 
 def merge_actual(existing, incoming, start, end):
     """Replace the entries dated start..end with incoming ones, keep the rest, sort by date."""
-    kept = [a for a in existing if not (start <= (a.get('StartDate') or '')[:10] <= end)]
+    kept = [a for a in clean_entries(existing) if not (start <= (a.get('StartDate') or '')[:10] <= end)]
     merged = kept + incoming
     merged.sort(key=lambda a: a.get('StartDate') or '')
     return merged
 
 
 def save_actual_window(crew_id, data, start, end):
-    """Shared by the backfill route and the upload: same filter, merge, write."""
-    logger.info(f"DEBUG: save_actual_window called for {crew_id}, window {start} to {end}")
+    """Shared by the backfill route and the upload: same filter, merge, write.
+
+    Raises ValueError for a bad window and RuntimeError if the existing file
+    can't be read. In the second case the file is left untouched.
+    """
     if start > end:
-        logger.warning(f"DEBUG: start date {start} is after end date {end}")
-        return None
-    
-    incoming = [a for a in data if start <= (a.get('StartDate') or '')[:10] <= end]
-    logger.info(f"DEBUG: Found {len(incoming)} incoming records matching the window")
-    
+        raise ValueError("start is after end")
+
+    incoming = [a for a in clean_entries(data) if start <= (a.get('StartDate') or '')[:10] <= end]
     path = colleague_path(crew_id)
-    existing = []
-    if os.path.exists(path):
-        with open(path, encoding='utf-8') as f:
-            existing = json.load(f)
-        logger.info(f"DEBUG: Found existing file with {len(existing)} records")
-    else:
-        logger.info(f"DEBUG: No existing file found at {path}. Creating new.")
-        
-    merged = merge_actual(existing, incoming, start, end)
-    
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(merged, f)
-        logger.info(f"DEBUG: Successfully wrote {len(merged)} total records to {path}")
-    except Exception as e:
-        logger.error(f"DEBUG: Failed to write file: {e}")
-        return None
-        
+
+    with _file_lock:
+        existing = []
+        if os.path.exists(path):
+            existing = read_roster_file(path)
+            if existing is None:
+                raise RuntimeError(f"Saved roster for {crew_id} is unreadable. Fix or delete {path}.")
+        merged = merge_actual(existing, incoming, start, end)
+        write_roster_file(path, merged)
+
+    logger.info(f"Saved {len(incoming)} records in window {start}..{end} for {crew_id}; total {len(merged)}")
     return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
 
 
@@ -275,55 +303,43 @@ def upload():
         return render_template('upload.html')
 
     if request.is_json:
-        logger.info("DEBUG: Received JSON request from bookmarklet")
-        req_data = request.get_json()
+        req_data = request.get_json(silent=True)
+        if not isinstance(req_data, dict):
+            return jsonify({"success": False, "error": "Expected a JSON object"}), 400
         data = req_data.get('data')
-        crew_id = req_data.get('crew_id', OWN_CREW_ID)
+        crew_id = str(req_data.get('crew_id') or OWN_CREW_ID)
         error = None
-        
-        if data and len(data) > 0:
-            logger.info(f"DEBUG: Payload contains {len(data)} items.")
-            logger.info(f"DEBUG: First item StartDate: {data[0].get('StartDate')}")
-        else:
-            logger.warning("DEBUG: Payload is empty or not a list")
-            
     else:
-        logger.info("DEBUG: Received Form request (manual upload)")
         data, error = read_json_input('capture', 'pasted')
         crew_id = (request.form.get('crew_id') or '').strip() or OWN_CREW_ID
 
     if error:
-        logger.error(f"DEBUG: Error reading input: {error}")
+        logger.error(f"Error reading input: {error}")
         return error, 400
+    if not valid_crew_id(crew_id):
+        return "Invalid crew ID", 400
     if not isinstance(data, list):
-        logger.error("DEBUG: Data is not a list")
         return "Expected the assignments list from GetAssignementsByUser", 400
 
-    SCHEDULE_STATE["assignments"] = data
-    SCHEDULE_STATE["crew_id"] = crew_id
+    # Only your own upload replaces the actual roster shown on the calendar.
+    if crew_id == OWN_CREW_ID:
+        SCHEDULE_STATE["assignments"] = data
+        SCHEDULE_STATE["crew_id"] = crew_id
 
-    if data:
-        dates = [(a.get('StartDate') or '')[:10] for a in data if a and a.get('StartDate')]
-        logger.info(f"DEBUG: Extracted {len(dates)} valid date strings. Sample: {dates[:3]}")
-        
-        if dates:
-            start_date = min(dates)
-            end_date = max(dates)
-            logger.info(f"DEBUG: Calculated save window: {start_date} to {end_date}")
-            
-            result = save_actual_window(crew_id, data, start_date, end_date)
-            if result:
-                logger.info(f"Upload saved to history for crew {crew_id}: {result}")
-            else:
-                logger.warning("DEBUG: save_actual_window returned None (check logs above)")
-        else:
-            logger.warning("DEBUG: No valid dates found in the payload")
-
-    logger.info(f"Loaded {len(data)} actual assignments for crew {crew_id}")
+    dates = [(a.get('StartDate') or '')[:10] for a in clean_entries(data) if a.get('StartDate')]
+    if dates:
+        try:
+            result = save_actual_window(crew_id, data, min(dates), max(dates))
+            logger.info(f"Upload saved for crew {crew_id}: {result}")
+        except (ValueError, RuntimeError) as e:
+            logger.error(f"Upload failed for crew {crew_id}: {e}")
+            if request.is_json:
+                return jsonify({"success": False, "error": str(e)}), 500
+            return str(e), 500
 
     if request.is_json:
         return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {crew_id}"})
-        
+
     return redirect(url_for('calendar_view'))
 
 
@@ -342,7 +358,7 @@ def upload_scheduled():
 
 @app.route('/calendar')
 def calendar_view():
-    now = get_utc_minus_5()
+    now = utc_minus_5()
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
 
@@ -351,11 +367,10 @@ def calendar_view():
     if crew is not None:
         if not valid_crew_id(crew):
             return "Invalid crew ID", 400
-        if not os.path.exists(colleague_path(crew)):
-            return f"No saved roster for {crew}", 404
-        with open(colleague_path(crew), encoding='utf-8') as f:
-            colleague_assignments = json.load(f)
-        assignments = colleague_assignments
+        saved = read_roster_file(colleague_path(crew))
+        if saved is None:
+            return f"No readable saved roster for {crew}", 404
+        assignments = clean_entries(saved)
         banner = f"Displaying saved roster for {crew}"
         view = 'colleague'
     else:
@@ -403,7 +418,7 @@ def calendar_view():
     actual_minutes = 0
     scheduled_minutes = 0
     for day in schedule_data[0]:
-        for assignment in day.get('AssignementList', []):
+        for assignment in clean_entries(day.get('AssignementList', [])):
             fd = assignment.get('FlighAssignement') or {}
             if fd and fd.get('CommercialFlightNumber') != "XXX":
                 actual_minutes += fd.get('Duration') or 0
@@ -451,9 +466,10 @@ def save_colleague_actual(crew_id):
     if not isinstance(data, list):
         return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
 
-    result = save_actual_window(crew_id, data, start, end)
-    if result is None:
-        return jsonify({'success': False, 'error': 'Window is entirely in the future'}), 400
+    try:
+        result = save_actual_window(crew_id, data, start, end)
+    except (ValueError, RuntimeError) as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
     return jsonify({'success': True, 'crew_id': crew_id, **result})
 
 
@@ -461,11 +477,10 @@ def save_colleague_actual(crew_id):
 def read_colleague(crew_id):
     if not valid_crew_id(crew_id):
         return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
-    path = colleague_path(crew_id)
-    if not os.path.exists(path):
-        return jsonify({'success': False, 'error': 'No saved roster'}), 404
-    with open(path, encoding='utf-8') as f:
-        data = json.load(f)
+    saved = read_roster_file(colleague_path(crew_id))
+    if saved is None:
+        return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
+    data = clean_entries(saved)
     dates = [(a.get('StartDate') or '')[:10] for a in data if a.get('StartDate')]
     return jsonify({
         'success': True,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Crew schedule and passenger list viewer. Data comes from uploads only.
+Crew schedule and passenger list viewer. Data comes from uploads.
 The app makes no calls to Avianca.
 """
 

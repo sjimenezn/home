@@ -3,21 +3,36 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Load schedule</title>
+  <title>Load data</title>
 </head>
 <body>
-  <h3>Load schedule</h3>
-  <form method="post" enctype="multipart/form-data">
+  <h3>Schedule</h3>
+  <form method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data">
     <p>
       <label>Upload a file</label><br>
       <input type="file" name="capture" accept=".txt,.json,text/plain,application/json">
     </p>
     <p>
       <label>Or paste the JSON</label><br>
-      <textarea name="pasted" rows="10" cols="40" placeholder="[ { ... } ]"></textarea>
+      <textarea name="pasted" rows="8" cols="40" placeholder="[ { ... } ]"></textarea>
     </p>
     <p><input name="crew_id" placeholder="Crew ID (optional)"></p>
-    <p><button type="submit">Load</button></p>
+    <p><button type="submit">Load schedule</button></p>
+  </form>
+
+  <hr>
+
+  <h3>Passenger list</h3>
+  <form method="post" action="{{ url_for('paxlist_upload') }}" enctype="multipart/form-data">
+    <p>
+      <label>Upload a file</label><br>
+      <input type="file" name="pax_file" accept=".txt,.json,text/plain,application/json">
+    </p>
+    <p>
+      <label>Or paste the JSON</label><br>
+      <textarea name="pax_pasted" rows="8" cols="40" placeholder="{ &quot;passengers&quot;: [ ... ] }"></textarea>
+    </p>
+    <p><button type="submit">Load passengers</button></p>
   </form>
 </body>
 </html>

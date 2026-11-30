@@ -5,573 +5,229 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="viewport" content="width=1080, initial-scale=0.35, maximum-scale=0.35, minimum-scale=0.35, user-scalable=no">
     <style>
-        /* Force everything to use border-box */
-        * {
-            box-sizing: border-box;
-        }
-        
+        * { box-sizing: border-box; }
         html, body {
-            height: 100%;
-            overflow-x: visible;
-            margin: 0;
-            padding: 0;
-            background: #000000;
-            color: #f0f0f0;
-            font-family: Arial, sans-serif;
+            height: 100%; overflow-x: visible; margin: 0; padding: 0;
+            background: #000000; color: #f0f0f0; font-family: Arial, sans-serif;
         }
-        
-        /* Center everything perfectly with exact 1080px width */
         .container {
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
-            margin: 0 auto;
-            background: #000000;
-            padding: 0;
-            border-radius: 0;
-            border: none;
-            min-height: 100vh;
-            position: relative;
-            overflow-x: visible;
-            overflow-y: visible;
+            width: 1080px; min-width: 1080px; max-width: 1080px;
+            margin: 0 auto; background: #000000; padding: 0;
+            border-radius: 0; border: none; min-height: 100vh;
+            position: relative; overflow-x: visible; overflow-y: visible;
         }
-        
-        /* Calendar section */
-        .month-section {
-            margin: 0;
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
-        }
-        
-        /* Header section - exact 1080px */
+        .month-section { margin: 0; width: 1080px; min-width: 1080px; max-width: 1080px; }
         .header {
-            text-align: left;
-            margin: 0;
-            margin-bottom: 10px;
-            padding: 10px;
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
+            text-align: left; margin: 0; margin-bottom: 10px; padding: 10px;
+            width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-        
-        /* PDF controls section - exact 1080px */
         .pdf-controls-section {
-            margin: 15px auto;
-            padding: 10px;
-            background: #3a3a3a;
-            border-radius: 5px;
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
-            display: block;
-            position: relative;
-            left: 0;
-            right: 0;
+            margin: 15px auto; padding: 10px; background: #3a3a3a; border-radius: 5px;
+            width: 1080px; min-width: 1080px; max-width: 1080px;
+            display: block; position: relative; left: 0; right: 0;
         }
-        
-        /* Nav buttons row - flex with side areas for extra links */
-        .nav-buttons { 
-            display: flex;
-            align-items: center;
-            width: 100%;
-            margin: 8px 0;
-        }
-        .nav-side {
-            flex: 1;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-        }
-        .nav-center {
-            flex: none;
-            text-align: center;
-        }
-        .nav-button { 
-            background: #3a3a3a; 
-            color: #f0f0f0; 
-            padding: 6px 12px; 
-            border: none; 
-            border-radius: 4px; 
-            cursor: pointer; 
-            margin: 0 3px; 
-            text-decoration: none; 
-            display: inline-block; 
-            font-size: 0.99em;
+        .nav-buttons { display: flex; align-items: center; width: 100%; margin: 8px 0; }
+        .nav-side { flex: 1; display: flex; justify-content: center; align-items: center; }
+        .nav-center { flex: none; text-align: center; }
+        .nav-button {
+            background: #3a3a3a; color: #f0f0f0; padding: 6px 12px; border: none;
+            border-radius: 4px; cursor: pointer; margin: 0 3px; text-decoration: none;
+            display: inline-block; font-size: 0.99em;
         }
         .nav-button:hover { background: #4a4a4a; }
         .nav-button.active { background: #f0f0f0; color: #121212; }
-        .button { 
-            background: #555; 
-            color: white; 
-            padding: 8px 16px; 
-            border: none; 
-            border-radius: 5px; 
-            cursor: pointer; 
-            font-size: 0.99em;
-            display: block;
-            margin: 10px auto;
+        .button {
+            background: #555; color: white; padding: 8px 16px; border: none;
+            border-radius: 5px; cursor: pointer; font-size: 0.99em;
+            display: block; margin: 10px auto;
         }
         .button:hover { background: #666; }
-
-        /* Title-style links (Prev ID / Today) - match "My Crew Schedule - Calendar View" */
         .prev-id-link, .today-link {
-            color: #ffc107;
-            font-size: 1.32em;
-            font-weight: bold;
-            cursor: pointer;
-            text-decoration: none;
-            transition: color 0.2s ease;
-            display: inline-block;
+            color: #ffc107; font-size: 1.32em; font-weight: bold; cursor: pointer;
+            text-decoration: none; transition: color 0.2s ease; display: inline-block;
             font-family: Arial, sans-serif;
         }
-        .prev-id-link:hover, .today-link:hover {
-            color: #ffd54f;
-            text-decoration: underline;
-        }
-        
-        /* Crew Selector Styles */
-        .input-group {
-            margin-bottom: 15px;
-        }
+        .prev-id-link:hover, .today-link:hover { color: #ffd54f; text-decoration: underline; }
+        .input-group { margin-bottom: 15px; }
         .input-label {
-            display: block;
-            margin-bottom: 5px;
-            font-weight: 600;
-            color: #ccc;
-            font-size: 0.9em;
+            display: block; margin-bottom: 5px; font-weight: 600;
+            color: #ccc; font-size: 0.9em;
         }
         .crew-input {
-            width: 100%;
-            padding: 10px 12px;
-            font-size: 18px;
-            color: #ffffff;
-            background: #1e1e1e;
-            border: 1px solid #555;
-            border-radius: 5px;
+            width: 100%; padding: 10px 12px; font-size: 18px; color: #ffffff;
+            background: #1e1e1e; border: 1px solid #555; border-radius: 5px;
         }
-        .flex-group {
-            display: flex;
-            gap: 8px;
-            align-items: flex-end;
-        }
-        .flex-group .crew-input {
-            flex-grow: 1;
-        }
+        .flex-group { display: flex; gap: 8px; align-items: flex-end; }
+        .flex-group .crew-input { flex-grow: 1; }
         .clear-btn {
-            width: auto;
-            flex-shrink: 0;
-            background: #4a4a4a;
-            color: #f0f0f0;
-            font-size: 1em;
-            padding: 10px 12px;
-            border: none;
-            border-radius: 5px;
-            cursor: pointer;
+            width: auto; flex-shrink: 0; background: #4a4a4a; color: #f0f0f0;
+            font-size: 1em; padding: 10px 12px; border: none; border-radius: 5px; cursor: pointer;
         }
-        .clear-btn:hover {
-            background: #5a5a5a;
+        .clear-btn:hover { background: #5a5a5a; }
+        .info-box {
+            background: #3a3a3a; padding: 10px; border-radius: 5px; margin: 10px 0;
+            text-align: center; font-size: 0.99em; width: 100%;
         }
-        
-        .info-box { 
-            background: #3a3a3a; 
-            padding: 10px; 
-            border-radius: 5px; 
-            margin: 10px 0; 
-            text-align: center; 
-            font-size: 0.99em;
-            width: 100%;
-        }
-        
-        /* Calendar grid - exact 1080px */
         .calendar-grid {
-            display: grid;
-            grid-template-columns: repeat(7, 1fr);
-            gap: 5px;
-            margin: 10px 0;
-            grid-auto-rows: min-content;
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
+            display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin: 10px 0;
+            grid-auto-rows: min-content; width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-        
-        .calendar-day { 
-            border: 1px solid #444; 
-            padding: 5px; 
-            border-radius: 5px; 
-            min-height: 100px; 
-            background: #1e1e1e; 
+        .calendar-day {
+            border: 1px solid #444; padding: 5px; border-radius: 5px; min-height: 100px; background: #1e1e1e;
         }
         .calendar-day-header {
-            background: #555;
-            color: white;
-            padding: 2px;
-            border-radius: 3px;
-            margin-bottom: 5px;
-            text-align: center;
-            font-weight: bold;
-            font-size: 1.43em;
-            line-height: 1.2;
-            height: 24px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
+            background: #555; color: white; padding: 2px; border-radius: 3px; margin-bottom: 5px;
+            text-align: center; font-weight: bold; font-size: 1.43em; line-height: 1.2; height: 24px;
+            display: flex; align-items: center; justify-content: center;
         }
-        .calendar-day.current-day { 
-            border: 3px solid #ffc107; 
-            background: #3a3a3a; 
+        .calendar-day.current-day { border: 3px solid #ffc107; background: #3a3a3a; }
+        .calendar-day.weekend { background: #2a2a2a; }
+        .calendar-day.empty { background: #1a1a1a; border: 1px dashed #444; }
+        .assignment-item {
+            background: #3a3a3a; padding: 3px; margin: 2px 0; border-radius: 3px;
+            border-left: none; font-size: 0.8em;
         }
-        .calendar-day.weekend { 
-            background: #2a2a2a; 
+        .assignment-flight { background: #000000; border-left: none; }
+        .assignment-ground { background: #000000; border-left: none; }
+        .flight-number {
+            font-weight: bold; color: #ffc107; font-size: 1.76em; display: inline;
+            cursor: pointer; text-decoration: none; transition: color 0.2s ease;
         }
-        .calendar-day.empty { 
-            background: #1a1a1a; 
-            border: 1px dashed #444; 
+        .flight-number:hover { color: #ffd54f; text-decoration: underline; }
+        .departure-stand {
+            font-weight: bold; color: #4fc3f7; font-size: 1.76em; display: inline; margin-left: 4px;
         }
-        .assignment-item { 
-            background: #3a3a3a; 
-            padding: 3px; 
-            margin: 2px 0; 
-            border-radius: 3px; 
-            border-left: none; 
-            font-size: 0.8em; 
-        }
-        .assignment-flight { 
-            background: #000000; 
-            border-left: none; 
-        }
-        .assignment-ground { 
-            background: #000000; 
-            border-left: none; 
-        }
-        .flight-number { 
-            font-weight: bold; 
-            color: #ffc107; 
-            font-size: 1.76em;
-            display: inline; 
-            cursor: pointer; 
-            text-decoration: none; 
-            transition: color 0.2s ease; 
-        }
-        .flight-number:hover { 
-            color: #ffd54f; 
-            text-decoration: underline; 
-        }
-        .departure-stand { 
-            font-weight: bold; 
-            color: #4fc3f7; 
-            font-size: 1.76em;
-            display: inline; 
-            margin-left: 4px; 
-        }
-        /* New gate label - white color, smaller than blue/yellow */
         .gate-new-label {
-            font-weight: bold;
-            color: #ffffff;
-            font-size: 1.4em;
-            display: inline;
-            margin-left: 4px;
+            font-weight: bold; color: #ffffff; font-size: 1.4em; display: inline; margin-left: 4px;
         }
-        /* Placeholder span for lazy-loaded gate */
-        .gate-info {
-            display: inline;
-        }
-        .route { 
-            font-size: 1.54em;
-            color: #f0f0f0; 
-            font-weight: bold; 
-            margin: 3px 0; 
-        }
-        .flight-times { 
-            font-size: 1.39em;
-            color: #f0f0f0; 
-            font-weight: bold; 
-            margin-top: 3px; 
-        }
+        .gate-info { display: inline; }
+        .route { font-size: 1.54em; color: #f0f0f0; font-weight: bold; margin: 3px 0; }
+        .flight-times { font-size: 1.39em; color: #f0f0f0; font-weight: bold; margin-top: 3px; }
         .status-dot {
-            display: inline-block;
-            width: 0.35em;
-            height: 0.92em;
-            margin-left: 6px;
-            vertical-align: middle;
+            display: inline-block; width: 0.35em; height: 0.92em; margin-left: 6px; vertical-align: middle;
         }
-        .status-dot.on-time {
-            background-color: #81c784;
-        }
-        .status-dot.delayed {
-            background-color: #e57373;
-        }
-        .no-assignments { 
-            color: #888; 
-            text-align: center; 
-            font-size: 0.88em;
-            padding: 10px; 
+        .status-dot.on-time { background-color: #81c784; }
+        .status-dot.delayed { background-color: #e57373; }
+        .no-assignments {
+            color: #888; text-align: center; font-size: 0.88em; padding: 10px;
         }
         .month-header {
-            background: #333;
-            color: white;
-            padding: 8px;
-            border-radius: 0;
-            margin-bottom: 8px;
-            text-align: center;
-            position: relative;
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
+            background: #333; color: white; padding: 8px; border-radius: 0; margin-bottom: 8px;
+            text-align: center; position: relative; width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-        .month-navigation { 
-            display: flex; 
-            justify-content: center; 
-            align-items: center; 
-            gap: 10px; 
-            flex-wrap: wrap;
-            position: relative;
-            padding: 0 80px;
+        .month-navigation {
+            display: flex; justify-content: center; align-items: center; gap: 10px;
+            flex-wrap: wrap; position: relative; padding: 0 80px;
         }
-        .chevron { 
-            background: none; 
-            border: none; 
-            color: white; 
-            font-size: 1.8em; 
-            cursor: pointer; 
-            padding: 0 10px; 
-            position: absolute;
+        .chevron {
+            background: none; border: none; color: white; font-size: 1.8em;
+            cursor: pointer; padding: 0 10px; position: absolute;
         }
-        .chevron:hover { 
-            color: #ffc107; 
-        }
-        .chevron:disabled { 
-            color: #666; 
-            cursor: not-allowed; 
-        }
-        .chevron-left {
-            left: 130px;
-        }
-        .chevron-right {
-            right: 130px;
-        }
-        /* Month/Year selector styles */
+        .chevron:hover { color: #ffc107; }
+        .chevron:disabled { color: #666; cursor: not-allowed; }
+        .chevron-left { left: 130px; }
+        .chevron-right { right: 130px; }
         .month-selector, .year-selector {
-            background: #1e1e1e;
-            color: #f0f0f0;
-            border: 1px solid #555;
-            border-radius: 4px;
-            padding: 6px 10px;
-            font-size: 1.2em;
-            cursor: pointer;
-            margin: 0 5px;
-            height: 40px;
+            background: #1e1e1e; color: #f0f0f0; border: 1px solid #555; border-radius: 4px;
+            padding: 6px 10px; font-size: 1.2em; cursor: pointer; margin: 0 5px; height: 40px;
         }
-        .month-selector {
-            width: 160px;
-        }
-        .year-selector {
-            width: 100px;
-        }
-        .month-selector:hover, .year-selector:hover {
-            border-color: #ffc107;
-        }
+        .month-selector { width: 160px; }
+        .year-selector { width: 100px; }
+        .month-selector:hover, .year-selector:hover { border-color: #ffc107; }
         .month-selector:focus, .year-selector:focus {
-            outline: none;
-            border-color: #ffc107;
-            box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.2);
+            outline: none; border-color: #ffc107; box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.2);
         }
-        .week-days { 
-            display: grid; 
-            grid-template-columns: repeat(7, 1fr); 
-            gap: 8px; 
-            margin-bottom: 8px; 
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
+        .week-days {
+            display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin-bottom: 8px;
+            width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-        .week-day { 
-            text-align: center; 
-            font-weight: bold; 
-            padding: 6px; 
-            background: #555; 
-            color: white; 
-            border-radius: 4px; 
-            font-size: 1em; 
+        .week-day {
+            text-align: center; font-weight: bold; padding: 6px; background: #555;
+            color: white; border-radius: 4px; font-size: 1em;
         }
-        .hidden { 
-            display: none; 
-        }
-
-        /* Floating Button Styles */
+        .hidden { display: none; }
         .floating-button {
-            position: fixed;
-            bottom: 20px;
-            right: 20px;
-            width: 60px;
-            height: 60px;
-            background: #555;
-            color: white;
-            border: none;
-            border-radius: 50%;
-            font-size: 24px;
-            cursor: pointer;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-            z-index: 1000;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: all 0.3s ease;
-            transform: translateZ(0);
+            position: fixed; bottom: 20px; right: 20px; width: 60px; height: 60px;
+            background: #555; color: white; border: none; border-radius: 50%; font-size: 24px;
+            cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); z-index: 1000;
+            display: flex; align-items: center; justify-content: center;
+            transition: all 0.3s ease; transform: translateZ(0);
         }
         .floating-button:hover {
-            background: #666;
-            transform: scale(1.1) translateZ(0);
+            background: #666; transform: scale(1.1) translateZ(0);
             box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
         }
-        .floating-button:active {
-            transform: scale(0.95) translateZ(0);
-        }
-        .floating-button.loading {
-            background: #666;
-            animation: spin 1s linear infinite;
-        }
+        .floating-button:active { transform: scale(0.95) translateZ(0); }
+        .floating-button.loading { background: #666; animation: spin 1s linear infinite; }
         @keyframes spin {
             0% { transform: rotate(0deg) translateZ(0); }
             100% { transform: rotate(360deg) translateZ(0); }
         }
-
-        /* Loading indicator */
         .loading-overlay {
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(18, 18, 18, 0.8);
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            z-index: 9999;
-            font-size: 1.5em;
-            color: #f0f0f0;
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(18, 18, 18, 0.8); display: flex; justify-content: center;
+            align-items: center; z-index: 9999; font-size: 1.5em; color: #f0f0f0;
         }
-
-        /* Success and Error messages - exact 1080px */
-        .success { 
-            background: #2e4b2e; 
-            color: #d4edda; 
-            padding: 10px; 
-            border-radius: 5px; 
-            margin: 8px 0; 
-            font-weight: 600; 
-            text-align: center; 
-            font-size: 0.99em;
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
+        .success {
+            background: #2e4b2e; color: #d4edda; padding: 10px; border-radius: 5px;
+            margin: 8px 0; font-weight: 600; text-align: center; font-size: 0.99em;
+            width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-        .error { 
-            background: #5a3a3a; 
-            color: #f8d7da; 
-            padding: 10px; 
-            border-radius: 5px; 
-            margin: 8px 0; 
-            font-weight: 600; 
-            text-align: center; 
-            font-size: 0.99em;
-            width: 1080px;
-            min-width: 1080px;
-            max-width: 1080px;
+        .error {
+            background: #5a3a3a; color: #f8d7da; padding: 10px; border-radius: 5px;
+            margin: 8px 0; font-weight: 600; text-align: center; font-size: 0.99em;
+            width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-
-        h1 {
-            margin: 0 0 5px 0;
-            font-size: 1.32em;
-            text-align: center;
-            cursor: default;
-            color: #ffc107;
+        /* NEW: fetch / cache banner */
+        .fetch-banner {
+            padding: 12px; border-radius: 5px; margin: 10px 0; font-weight: 600;
+            text-align: center; font-size: 1.1em; width: 100%;
         }
-        
-        /* PDF Download Buttons */
+        .fetch-banner.live {
+            background: #1e3a2e; color: #a5d6a7; border: 1px solid #2e7d32;
+        }
+        .fetch-banner.cached {
+            background: #3a3a3a; color: #ffc107; border: 1px solid #555;
+        }
+        .fetch-banner .spinner {
+            display: inline-block; width: 14px; height: 14px; margin-right: 8px;
+            border: 2px solid #a5d6a7; border-top-color: transparent; border-radius: 50%;
+            vertical-align: middle; animation: spin 0.8s linear infinite;
+        }
+        h1 { margin: 0 0 5px 0; font-size: 1.32em; text-align: center; cursor: default; color: #ffc107; }
         .pdf-button-group {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 8px;
-            margin: 15px 0;
+            display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 15px 0;
         }
         .pdf-button {
-            background: #555;
-            color: white;
-            border: none;
-            border-radius: 5px;
-            padding: 10px;
-            cursor: pointer;
-            font-size: 0.99em;
-            text-align: center;
+            background: #555; color: white; border: none; border-radius: 5px;
+            padding: 10px; cursor: pointer; font-size: 0.99em; text-align: center;
         }
-        .pdf-button:hover {
-            background: #666;
-        }
-        .pdf-button.scheduled {
-            background: #444;
-        }
-        .pdf-button.scheduled:hover {
-            background: #555;
-        }
-
-        /* Bottom chevron row - semi-centered */
+        .pdf-button:hover { background: #666; }
+        .pdf-button.scheduled { background: #444; }
+        .pdf-button.scheduled:hover { background: #555; }
         .bottom-nav-row {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            width: 1080px;
-            margin: 10px 0;
-            padding: 0 10px;
-            position: relative;
+            display: flex; align-items: center; justify-content: center; width: 1080px;
+            margin: 10px 0; padding: 0 10px; position: relative;
         }
         .bottom-nav-row .chevron-bottom {
-            background: none;
-            border: none;
-            color: white;
-            font-size: 1.8em;
-            cursor: pointer;
-            padding: 0 10px;
-            position: absolute;
+            background: none; border: none; color: white; font-size: 1.8em;
+            cursor: pointer; padding: 0 10px; position: absolute;
         }
-        .bottom-nav-row .chevron-bottom:hover {
-            color: #ffc107;
-        }
-        .bottom-nav-row .chevron-bottom-left {
-            left: 130px;
-        }
-        .bottom-nav-row .chevron-bottom-right {
-            right: 130px;
-        }
-        .bottom-nav-row .title-center {
-            flex: 1;
-            text-align: center;
-            padding: 0 15px;
-        }
-        .bottom-nav-row .title-center h1 {
-            margin: 0;
-            font-size: 1.32em;
-            cursor: default;
-            color: #ffc107;
-        }
-        .bottom-nav-row .title-center h1 .clickable-title {
-            cursor: pointer;
-            transition: color 0.2s ease;
-        }
-        .bottom-nav-row .title-center h1 .clickable-title:hover {
-            color: #ffd54f;
-            text-decoration: underline;
-        }
+        .bottom-nav-row .chevron-bottom:hover { color: #ffc107; }
+        .bottom-nav-row .chevron-bottom-left { left: 130px; }
+        .bottom-nav-row .chevron-bottom-right { right: 130px; }
+        .bottom-nav-row .title-center { flex: 1; text-align: center; padding: 0 15px; }
+        .bottom-nav-row .title-center h1 { margin: 0; font-size: 1.32em; cursor: default; color: #ffc107; }
+        .bottom-nav-row .title-center h1 .clickable-title { cursor: pointer; transition: color 0.2s ease; }
+        .bottom-nav-row .title-center h1 .clickable-title:hover { color: #ffd54f; text-decoration: underline; }
     </style>
 </head>
 <body>
     <div class="container">
-        <!-- Loading Overlay -->
         <div class="loading-overlay" id="loadingOverlay" style="display: none;">
             <div>Loading calendar data...</div>
         </div>
 
-        <!-- 1. CALENDAR AT THE TOP -->
         {% if schedule_data %}
             <div class="month-section" id="month-section">
                 <div class="month-header">
@@ -579,16 +235,16 @@
                         <button class="chevron chevron-left" onclick="navigateMonth(-1)" id="prevMonth">〈</button>
                         <select class="month-selector" id="monthSelector" onchange="jumpToMonth()">
                             {% for month_num in range(1, 13) %}
-                            <option value="{{ month_num }}" 
+                            <option value="{{ month_num }}"
                                     {% if month_num == current_calendar_month %}selected{% endif %}>
-                                {{ ["January", "February", "March", "April", "May", "June", "July", 
+                                {{ ["January", "February", "March", "April", "May", "June", "July",
                                     "August", "September", "October", "November", "December"][month_num-1] }}
                             </option>
                             {% endfor %}
                         </select>
                         <select class="year-selector" id="yearSelector" onchange="jumpToMonth()">
                             {% for year in range(current_calendar_year-2, current_calendar_year+3) %}
-                            <option value="{{ year }}" 
+                            <option value="{{ year }}"
                                     {% if year == current_calendar_year %}selected{% endif %}>
                                 {{ year }}
                             </option>
@@ -612,9 +268,7 @@
                     {% for day in month_calendars[0] %}
                         {% if day %}
                             <div class="calendar-day {% if day.date == current_date %}current-day{% endif %} {% if day.weekend %}weekend{% endif %}" id="cal-day-{{ day.date }}">
-                                <div class="calendar-day-header">
-                                    {{ day.day_number }}
-                                </div>
+                                <div class="calendar-day-header">{{ day.day_number }}</div>
 
                                 {% if day.assignments and day.assignments|length > 0 %}
                                     {% for assignment in day.assignments %}
@@ -661,7 +315,6 @@
             </div>
         {% endif %}
 
-        <!-- 2. BOTTOM CHEVRON NAVIGATION - semi-centered -->
         <div class="bottom-nav-row">
             <button class="chevron-bottom chevron-bottom-left" onclick="navigateMonth(-1)" id="prevMonthBottom">〈</button>
             <div class="title-center">
@@ -672,7 +325,6 @@
             <button class="chevron-bottom chevron-bottom-right" onclick="navigateMonth(1)" id="nextMonthBottom">〉</button>
         </div>
 
-        <!-- 3. PDF CONTROLS SECTION -->
         <div class="pdf-controls-section">
             <div class="input-group flex-group">
                 <div style="flex-grow: 1;">
@@ -693,10 +345,8 @@
             </div>
         </div>
 
-        <!-- 4. NAVIGATION BUTTONS -->
         <div class="header">
             <div class="nav-buttons">
-                <!-- Prev ID link centered in the left free space -->
                 <div class="nav-side nav-side-left">
                     <a href="#" class="prev-id-link" onclick="restorePreviousCrew(); return false;">Prev ID</a>
                 </div>
@@ -707,7 +357,6 @@
                     <a href="/pdf" class="nav-button">PDF Download</a>
                     <a href="/flight_details" class="nav-button">Flight Search</a>
                 </div>
-                <!-- Today link centered in the right free space -->
                 <div class="nav-side nav-side-right">
                     <a href="/calendar?year={{ current_date[:4] }}&month={{ current_date[5:7] | int }}"
                        class="today-link"
@@ -717,7 +366,6 @@
                 </div>
             </div>
 
-            <!-- 5. INFO BOX -->
             <div class="info-box">
                 <p>Current Crew ID: <strong>{{ current_crew_id }}</strong></p>
                 <p>Flight time: {{ total_actual_hours }}h {{ total_actual_minutes }}m (Scheduled: {{ total_scheduled_hours }}h {{ total_scheduled_minutes }}m)</p>
@@ -726,16 +374,20 @@
                 {% endif %}
             </div>
 
-            {% if refresh_message %}
-            <div class="success">
-                {{ refresh_message }}
+            {% if fetch_banner %}
+            <div class="fetch-banner {% if fetch_is_live %}live{% else %}cached{% endif %}"
+                 {% if pending_request_id %}data-request-id="{{ pending_request_id }}"{% endif %}>
+                {% if fetch_is_live %}<span class="spinner"></span>{% endif %}
+                {{ fetch_banner }}
             </div>
             {% endif %}
-        </div>
 
+            {% if refresh_message %}
+            <div class="success">{{ refresh_message }}</div>
+            {% endif %}
+        </div>
     </div>
 
-    <!-- Floating Button - refreshes data -->
     <button class="floating-button" onclick="refreshCurrentMonth()" title="Refresh Data">↻</button>
 
     <script>
@@ -747,20 +399,13 @@
         const originalText = button.textContent;
         button.disabled = true;
         button.textContent = '⏳';
-        
         let url = `/download_pdf?type=${type}&month=${currentMonth}&year=${currentYear}`;
         window.location.href = url;
-        
-        setTimeout(() => {
-            button.disabled = false;
-            button.innerHTML = originalText;
-        }, 3000);
+        setTimeout(() => { button.disabled = false; button.innerHTML = originalText; }, 3000);
     }
 
-    // Clicking the title jumps back to YOUR default ID — reloads silently, even if already there
     function reloadWithMyId() {
         document.getElementById('loadingOverlay').style.display = 'flex';
-
         fetch('/update_crew_id?crew_id=32385184')
             .then(() => window.location.reload())
             .catch(err => {
@@ -769,10 +414,8 @@
             });
     }
 
-    // Prev ID — toggles between last ID and default. Silent no-op if nothing to go back to
     function restorePreviousCrew() {
         document.getElementById('loadingOverlay').style.display = 'flex';
-
         fetch('/restore_previous_crew_id')
             .then(r => r.json())
             .then(data => {
@@ -789,7 +432,6 @@
     function handleCrewSelect() {
         const input = document.getElementById('crewSelectorInput');
         const selectedValue = input.value.trim();
-        
         if (selectedValue.length >= 8) {
             const crewId = selectedValue.slice(-8).trim();
             updateCrewId(crewId);
@@ -801,22 +443,13 @@
         document.getElementById("crewSelectorInput").focus();
     }
 
-    // Selecting a crew from the dropdown — reloads silently, even if it's the same crew
     function updateCrewId(crewId = null) {
         if (!crewId) {
             crewId = document.getElementById('crewSelectorInput').value.trim();
-            if (crewId.length >= 8) {
-                crewId = crewId.slice(-8).trim();
-            }
+            if (crewId.length >= 8) crewId = crewId.slice(-8).trim();
         }
-        
-        if (!crewId) {
-            alert('Please select or enter a crew member');
-            return;
-        }
-        
+        if (!crewId) { alert('Please select or enter a crew member'); return; }
         document.getElementById('loadingOverlay').style.display = 'flex';
-        
         fetch('/update_crew_id?crew_id=' + crewId)
             .then(() => window.location.reload())
             .catch(err => {
@@ -828,12 +461,9 @@
     function jumpToMonth() {
         const monthSelect = document.getElementById('monthSelector');
         const yearSelect = document.getElementById('yearSelector');
-        
         const selectedMonth = parseInt(monthSelect.value);
         const selectedYear = parseInt(yearSelect.value);
-        
         document.getElementById('loadingOverlay').style.display = 'flex';
-        
         const url = new URL(window.location);
         url.searchParams.set('year', selectedYear);
         url.searchParams.set('month', selectedMonth);
@@ -843,114 +473,48 @@
     function navigateMonth(direction) {
         let newYear = currentYear;
         let newMonth = currentMonth + direction;
-
-        if (newMonth > 12) {
-            newMonth = 1;
-            newYear++;
-        } else if (newMonth < 1) {
-            newMonth = 12;
-            newYear--;
-        }
-
+        if (newMonth > 12) { newMonth = 1; newYear++; }
+        else if (newMonth < 1) { newMonth = 12; newYear--; }
         document.getElementById('loadingOverlay').style.display = 'flex';
-
         const url = new URL(window.location);
         url.searchParams.set('year', newYear);
         url.searchParams.set('month', newMonth);
         window.location.href = url.toString();
     }
 
+    // Refresh = reload the page; the route re-enqueues a request if this month needs one.
     function refreshCurrentMonth() {
         const floatingBtn = document.querySelector('.floating-button');
-
         floatingBtn.classList.add('loading');
         floatingBtn.disabled = true;
         document.getElementById('loadingOverlay').style.display = 'flex';
-
-        fetch('/fetch?refresh=true')
-            .then(r => r.json())
-            .then(data => {
-                if (data.success) {
-                    const url = new URL(window.location);
-                    url.searchParams.set('refresh', 'success');
-                    window.location.href = url.toString();
-                } else {
-                    alert('Failed: ' + (data.error || 'Unknown error'));
-                    resetButtons();
-                }
-            })
-            .catch(err => {
-                alert('Error: ' + err);
-                resetButtons();
-            });
-
-        function resetButtons() {
-            floatingBtn.classList.remove('loading');
-            floatingBtn.disabled = false;
-            document.getElementById('loadingOverlay').style.display = 'none';
-        }
-    }
-
-    function updateNavigationButtons() {
-        // Add logic here to disable buttons if needed
+        window.location.reload();
     }
 
     document.addEventListener('DOMContentLoaded', function() {
-        updateNavigationButtons();
-
         setTimeout(() => {
             document.getElementById('loadingOverlay').style.display = 'none';
         }, 500);
+
+        // If we're waiting on a Mac fetch, poll its status and reload when it lands.
+        const banner = document.querySelector('.fetch-banner[data-request-id]');
+        if (banner) {
+            const reqId = banner.getAttribute('data-request-id');
+            const t = setInterval(() => {
+                fetch('/requests/' + reqId)
+                    .then(r => r.json())
+                    .then(j => {
+                        if (j.status === 'done' || j.status === 'error') {
+                            clearInterval(t);
+                            window.location.reload();
+                        }
+                    })
+                    .catch(() => {});
+            }, 3000);
+            // safety: stop polling after 5 minutes
+            setTimeout(() => clearInterval(t), 5 * 60 * 1000);
+        }
     });
-
-    // ===== Lazy gate loading for today's AND tomorrow's flights =====
-    (function loadLazyGates() {
-        const lazyFlights = {{ lazy_gate_flights | tojson }};
-        if (!lazyFlights || lazyFlights.length === 0) return;
-
-        fetch('/api/today_flight_gates', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ flights: lazyFlights })
-        })
-        .then(res => res.json())
-        .then(data => {
-            if (!data.success || !data.gates) return;
-
-            const bad = ['null', 'none', 'undefined', 'nan', ''];
-
-            Object.entries(data.gates).forEach(([key, info]) => {
-                let gate = (info && info.gate) ? String(info.gate).trim() : '';
-                let mappedGate = (info && info.mapped_gate) ? String(info.mapped_gate).trim() : '';
-
-                if (bad.includes(gate.toLowerCase())) gate = '';
-                if (bad.includes(mappedGate.toLowerCase())) mappedGate = '';
-
-                if (!gate) return; // nothing to show
-
-                const el = document.querySelector(`[data-gate-key="${key}"]`);
-                if (!el) return;
-
-                // Build: raw stand (blue, .departure-stand) + optional mapped gate (white, .gate-new-label)
-                el.innerHTML = '';
-
-                const standSpan = document.createElement('span');
-                standSpan.className = 'departure-stand';
-                standSpan.textContent = gate;
-                el.appendChild(standSpan);
-
-                if (mappedGate) {
-                    const mappedSpan = document.createElement('span');
-                    mappedSpan.className = 'gate-new-label';
-                    mappedSpan.textContent = mappedGate;
-                    el.appendChild(mappedSpan);
-                }
-
-                el.style.display = ''; // reveal
-            });
-        })
-        .catch(err => console.error('Gate fetch error:', err));
-    })();
     </script>
 </body>
 </html>

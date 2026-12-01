@@ -20,32 +20,27 @@ app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 
 SCHEDULE_STATE = {
-    "scheduled": None,       # published roster (uploaded), list from GetAssignementsByUser
-    "assignments": None,     # actual roster (uploaded), same format
-    "crew_id": None,         # FULL_ID of the "own" crew
+    "scheduled": None,
+    "assignments": None,
+    "crew_id": None,
 }
 
 PAX_STATE = {"data": None}
 
-# Colleague rosters are saved as <FULL_ID>.json. On Koyeb, point DATA_DIR at a
-# persistent volume mount so the files survive redeploys.
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
-# FULL_ID = the cédula the page expects (e.g. "1032385184"). Keys everything:
-#           filenames, /calendar?crew=, SCHEDULE_STATE.
-# UNIQUE_ID = Avianca's internal id (e.g. "32385184"). Never keys anything;
-#           only recorded in id_map.json so we know the pairing.
+# FULL_ID   = cédula the page expects (keys everything)
+# UNIQUE_ID = Avianca internal id (recorded only, never a key)
 OWN_FULL_ID = "1032385184"
 
 _file_lock = threading.Lock()
 _id_map_lock = threading.Lock()
 
-# ---- Pending request queue ----
+# ---- Pending request queue: at most one pending per crew ----
 PENDING = {}
 _pending_lock = threading.Lock()
 
-# How long a pending job may sit unclaimed before enqueue_request expires it.
 PENDING_TTL_MINUTES = 10
 
 
@@ -124,7 +119,6 @@ def write_id_map(m):
 
 
 def remember_ids(full_id, unique_id):
-    """Record FULL_ID -> UNIQUE_ID and migrate the roster file if needed."""
     if not valid_crew_id(full_id):
         return
     unique_id = str(unique_id or "").strip()
@@ -137,7 +131,6 @@ def remember_ids(full_id, unique_id):
             m[full_id] = unique_id
             write_id_map(m)
 
-    # One-time migration: a roster saved under UNIQUE_ID moves to FULL_ID.
     old_path = colleague_path(unique_id)
     new_path = colleague_path(full_id)
     if os.path.exists(old_path) and not os.path.exists(new_path):
@@ -149,7 +142,6 @@ def remember_ids(full_id, unique_id):
 
 
 def read_roster_with_fallback(full_id):
-    """Read roster for FULL_ID, falling back to its UNIQUE_ID file once, migrating on read."""
     saved = read_roster_file(colleague_path(full_id))
     if saved is not None:
         return saved
@@ -378,18 +370,35 @@ def should_request(assignments, year, month, now):
 
 
 def enqueue_request(full_id, month_start):
+    """
+    At most one pending job per (FULL_ID). A new enqueue for a different month
+    cancels any older *pending* (not yet claimed) job for the same crew.
+    A job already `claimed` is left alone — the Mac is already working on it.
+    """
     now_iso = utc_minus_5().isoformat()
     cutoff = (utc_minus_5() - timedelta(minutes=PENDING_TTL_MINUTES)).isoformat()
     with _pending_lock:
-        # Expire stale pendings so a dead Mac doesn't block re-enqueue forever.
+        # Expire stale pendings
         for j in list(PENDING.values()):
             if j["status"] == "pending" and j["created"] < cutoff:
-                j["status"] = "error"
+                j["status"] = "expired"
+                logger.info(f"Expired pending job {j['id']} for {j['crew_id']} {j['date']}")
+
+        # If the same month is already pending/claimed, reuse it
         for job in PENDING.values():
             if (job["crew_id"] == full_id
                     and job["date"] == month_start
                     and job["status"] in ("pending", "claimed")):
                 return job
+
+        # Cancel other *pending* jobs for the same crew (last-one-wins)
+        for j in PENDING.values():
+            if (j["crew_id"] == full_id
+                    and j["date"] != month_start
+                    and j["status"] == "pending"):
+                j["status"] = "cancelled"
+                logger.info(f"Cancelled pending job {j['id']} for {j['crew_id']} {j['date']} (superseded by {month_start})")
+
         job = {
             "id": uuid.uuid4().hex,
             "crew_id": full_id,
@@ -403,12 +412,11 @@ def enqueue_request(full_id, month_start):
         return job
 
 
-def find_in_flight(full_id, month_start):
+def find_active_job(full_id):
+    """Return the single pending or claimed job for a crew, if any."""
     with _pending_lock:
         for j in PENDING.values():
-            if (j["crew_id"] == full_id
-                    and j["date"] == month_start
-                    and j["status"] in ("pending", "claimed")):
+            if j["crew_id"] == full_id and j["status"] in ("pending", "claimed"):
                 return j
     return None
 
@@ -516,7 +524,15 @@ def request_status(req_id):
         job = PENDING.get(req_id)
         if not job:
             return jsonify({"success": False, "error": "unknown"}), 404
-        return jsonify({"success": True, "status": job["status"]})
+        now = utc_minus_5()
+        created = datetime.fromisoformat(job["created"]) if job.get("created") else now
+        claimed = datetime.fromisoformat(job["claimed_at"]) if job.get("claimed_at") else None
+        return jsonify({
+            "success": True,
+            "status": job["status"],
+            "age_seconds": int((now - created).total_seconds()),
+            "claimed_seconds_ago": int((now - claimed).total_seconds()) if claimed else None,
+        })
 
 
 @app.route('/requests/<req_id>/complete', methods=['POST'])
@@ -543,7 +559,6 @@ def requests_requeue(req_id):
 
 @app.route('/refresh')
 def refresh_month():
-    """Force-enqueue a fetch for (year, month), even for past months with data."""
     now = utc_minus_5()
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
@@ -630,27 +645,39 @@ def calendar_view():
                 actual_minutes += fd.get('Duration') or 0
                 scheduled_minutes += fd.get('ScheduledDuration') or 0
 
-    # ---- Fetch banner: in-flight job wins, then should_request, then cached ----
+    # ---- Fetch banner ----
     data_in_month = month_has_data(assignments, year, month)
     request_needed = should_request(assignments, year, month, now)
     req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_FULL_ID)
     month_start = f"{year:04d}-{month:02d}-01"
 
-    in_flight = find_in_flight(req_full_id, month_start)
+    # Active job for this crew (only one possible now)
+    active_job = find_active_job(req_full_id)
+
     pending_request_id = None
+    pending_status = None
+    pending_age = None
     fetch_banner = None
 
-    if in_flight:
-        pending_request_id = in_flight["id"]
+    if active_job and active_job["date"] == month_start:
+        # Matches the month we're viewing — show it
+        pending_request_id = active_job["id"]
+        pending_status = active_job["status"]
+        pending_age = int((now - datetime.fromisoformat(active_job["created"])).total_seconds())
         fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
                         if data_in_month else
                         f"Fetching {get_month_name(year, month)} from the Mac…")
     elif request_needed:
         job = enqueue_request(req_full_id, month_start)
         pending_request_id = job["id"]
+        pending_status = job["status"]
+        pending_age = 0
         fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
                         if data_in_month else
                         f"Fetching {get_month_name(year, month)} from the Mac…")
+    elif active_job:
+        # An active job exists for a *different* month (claimed, can't cancel) — say so honestly
+        fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)} (Mac busy with another month)"
     else:
         fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)}"
 
@@ -676,8 +703,10 @@ def calendar_view():
         toggle_url=toggle_url,
         toggle_label=toggle_label,
         fetch_banner=fetch_banner,
-        fetch_is_live=bool(in_flight or request_needed),
+        fetch_is_live=bool(pending_request_id),
         pending_request_id=pending_request_id or "",
+        pending_status=pending_status or "",
+        pending_age=pending_age or 0,
     )
 
 

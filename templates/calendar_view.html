@@ -188,6 +188,9 @@
         .fetch-banner.cached {
             background: #3a3a3a; color: #ffc107; border: 1px solid #555;
         }
+        .fetch-banner.notready {
+            background: #3a2a1e; color: #ffb74d; border: 1px solid #b26a00;
+        }
         .fetch-banner .spinner {
             display: inline-block; width: 14px; height: 14px; margin-right: 8px;
             border: 2px solid #a5d6a7; border-top-color: transparent; border-radius: 50%;
@@ -385,7 +388,7 @@
             </div>
 
             {% if fetch_banner %}
-            <div class="fetch-banner {% if fetch_is_live %}live{% else %}cached{% endif %}"
+            <div class="fetch-banner {% if mac_not_ready %}notready{% elif fetch_is_live %}live{% else %}cached{% endif %}"
                  {% if pending_request_id %}data-request-id="{{ pending_request_id }}"{% endif %}
                  {% if pending_status %}data-initial-status="{{ pending_status }}"{% endif %}
                  {% if pending_age %}data-initial-age="{{ pending_age }}"{% endif %}>
@@ -505,7 +508,6 @@
         floatingBtn.classList.add('loading');
         floatingBtn.disabled = true;
         document.getElementById('loadingOverlay').style.display = 'flex';
-
         const url = new URL('/refresh', window.location.origin);
         url.searchParams.set('year', currentYear);
         url.searchParams.set('month', currentMonth);
@@ -525,6 +527,7 @@
         const reqId = banner.getAttribute('data-request-id');
         const statusEl = document.getElementById('fetchStatusText');
         const dotEl = banner.querySelector('.status-line .dot');
+        let stopped = false;
 
         function setStatus(text, cls) {
             if (statusEl) statusEl.textContent = text;
@@ -532,33 +535,27 @@
         }
 
         function tick() {
+            if (stopped) return;
             fetch('/requests/' + reqId)
                 .then(r => r.json())
                 .then(j => {
+                    if (stopped) return;
                     if (!j.success) { setStatus('Request not found — reloading…', 'slow'); return; }
-
                     if (j.status === 'done' || j.status === 'error') {
+                        // Stop polling immediately so the reload doesn't race a new tick
+                        stopped = true;
                         window.location.reload();
                         return;
                     }
-
                     const age = j.age_seconds || 0;
                     const claimedAgo = j.claimed_seconds_ago;
-
                     if (j.status === 'pending') {
-                        if (age > 45) {
-                            setStatus(`Waiting for Mac… ${age}s (Mac may be offline)`, 'slow');
-                        } else {
-                            setStatus(`Waiting for Mac… ${age}s`, 'waiting');
-                        }
+                        if (age > 45) setStatus(`Waiting for Mac… ${age}s (Mac may be offline)`, 'slow');
+                        else setStatus(`Waiting for Mac… ${age}s`, 'waiting');
                     } else if (j.status === 'claimed') {
-                        if (claimedAgo !== null && claimedAgo > 45) {
-                            setStatus(`Mac is fetching… ${claimedAgo}s (taking long)`, 'slow');
-                        } else {
-                            setStatus(`Mac is fetching… ${claimedAgo || 0}s`, 'fetching');
-                        }
+                        if (claimedAgo !== null && claimedAgo > 45) setStatus(`Mac is fetching… ${claimedAgo}s (taking long)`, 'slow');
+                        else setStatus(`Mac is fetching… ${claimedAgo || 0}s`, 'fetching');
                     } else {
-                        // cancelled / expired
                         setStatus(`Superseded (${j.status}) — reloading…`, 'slow');
                     }
                 })

@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """
 Crew schedule and passenger list viewer. Data comes from uploads only.
@@ -45,6 +44,9 @@ _id_map_lock = threading.Lock()
 # ---- Pending request queue ----
 PENDING = {}
 _pending_lock = threading.Lock()
+
+# How long a pending job may sit unclaimed before enqueue_request expires it.
+PENDING_TTL_MINUTES = 10
 
 
 def utc_minus_5():
@@ -131,9 +133,7 @@ def remember_ids(full_id, unique_id):
 
     with _id_map_lock:
         m = read_id_map()
-        if m.get(full_id) == unique_id:
-            pass
-        else:
+        if m.get(full_id) != unique_id:
             m[full_id] = unique_id
             write_id_map(m)
 
@@ -378,7 +378,13 @@ def should_request(assignments, year, month, now):
 
 
 def enqueue_request(full_id, month_start):
+    now_iso = utc_minus_5().isoformat()
+    cutoff = (utc_minus_5() - timedelta(minutes=PENDING_TTL_MINUTES)).isoformat()
     with _pending_lock:
+        # Expire stale pendings so a dead Mac doesn't block re-enqueue forever.
+        for j in list(PENDING.values()):
+            if j["status"] == "pending" and j["created"] < cutoff:
+                j["status"] = "error"
         for job in PENDING.values():
             if (job["crew_id"] == full_id
                     and job["date"] == month_start
@@ -386,15 +392,25 @@ def enqueue_request(full_id, month_start):
                 return job
         job = {
             "id": uuid.uuid4().hex,
-            "crew_id": full_id,           # FULL_ID
+            "crew_id": full_id,
             "date": month_start,
             "status": "pending",
-            "created": utc_minus_5().isoformat(),
+            "created": now_iso,
             "claimed_at": None,
         }
         PENDING[job["id"]] = job
         logger.info(f"Queued request {job['id']} FULL_ID={full_id} month={month_start}")
         return job
+
+
+def find_in_flight(full_id, month_start):
+    with _pending_lock:
+        for j in PENDING.values():
+            if (j["crew_id"] == full_id
+                    and j["date"] == month_start
+                    and j["status"] in ("pending", "claimed")):
+                return j
+    return None
 
 
 def close_request(request_id):
@@ -525,6 +541,30 @@ def requests_requeue(req_id):
     return jsonify({"success": True})
 
 
+@app.route('/refresh')
+def refresh_month():
+    """Force-enqueue a fetch for (year, month), even for past months with data."""
+    now = utc_minus_5()
+    year = request.args.get('year', type=int, default=now.year)
+    month = request.args.get('month', type=int, default=now.month)
+    crew = request.args.get('crew')
+
+    if crew is not None:
+        if not valid_crew_id(crew):
+            return "Invalid crew ID", 400
+        full_id = crew
+    else:
+        full_id = SCHEDULE_STATE["crew_id"] or OWN_FULL_ID
+
+    job = enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
+    logger.info(f"Force-refresh {job['id']} FULL_ID={full_id} {year}-{month:02d}")
+
+    args = {'year': year, 'month': month}
+    if crew is not None:
+        args['crew'] = crew
+    return redirect(url_for('calendar_view', **args))
+
+
 @app.route('/calendar')
 def calendar_view():
     now = utc_minus_5()
@@ -590,19 +630,27 @@ def calendar_view():
                 actual_minutes += fd.get('Duration') or 0
                 scheduled_minutes += fd.get('ScheduledDuration') or 0
 
+    # ---- Fetch banner: in-flight job wins, then should_request, then cached ----
     data_in_month = month_has_data(assignments, year, month)
     request_needed = should_request(assignments, year, month, now)
+    req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_FULL_ID)
+    month_start = f"{year:04d}-{month:02d}-01"
+
+    in_flight = find_in_flight(req_full_id, month_start)
     pending_request_id = None
     fetch_banner = None
 
-    if request_needed:
-        req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_FULL_ID)
-        job = enqueue_request(req_full_id, f"{year:04d}-{month:02d}-01")
+    if in_flight:
+        pending_request_id = in_flight["id"]
+        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
+                        if data_in_month else
+                        f"Fetching {get_month_name(year, month)} from the Mac…")
+    elif request_needed:
+        job = enqueue_request(req_full_id, month_start)
         pending_request_id = job["id"]
-        if data_in_month:
-            fetch_banner = f"Refreshing {get_month_name(year, month)} from the Mac…"
-        else:
-            fetch_banner = f"Fetching {get_month_name(year, month)} from the Mac…"
+        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
+                        if data_in_month else
+                        f"Fetching {get_month_name(year, month)} from the Mac…")
     else:
         fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)}"
 
@@ -628,7 +676,7 @@ def calendar_view():
         toggle_url=toggle_url,
         toggle_label=toggle_label,
         fetch_banner=fetch_banner,
-        fetch_is_live=bool(request_needed),
+        fetch_is_live=bool(in_flight or request_needed),
         pending_request_id=pending_request_id or "",
     )
 

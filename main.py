@@ -19,29 +19,38 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 
-SCHEDULE_STATE = {
-    "scheduled": None,
-    "assignments": None,
-    "crew_id": None,
-}
-
+SCHEDULE_STATE = {"scheduled": None, "assignments": None, "crew_id": None}
 PAX_STATE = {"data": None}
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
-# FULL_ID   = cédula the page expects (keys everything)
-# UNIQUE_ID = Avianca internal id (recorded only, never a key)
 OWN_FULL_ID = "1032385184"
 
 _file_lock = threading.Lock()
 _id_map_lock = threading.Lock()
+_fetch_ts_lock = threading.Lock()
 
-# ---- Pending request queue: at most one pending per crew ----
 PENDING = {}
 _pending_lock = threading.Lock()
 
+# How long a pending job may sit unclaimed before it expires.
 PENDING_TTL_MINUTES = 10
+
+# Suppress re-enqueue for a month if we fetched it recently (breaks the reload loop).
+RECENT_FETCH_MINUTES = 5
+
+# How long a Mac heartbeat is considered fresh.
+MAC_HEARTBEAT_TTL_SECONDS = 30
+
+# MAC_STATE: set by the Mac's heartbeat. The calendar checks .ready before enqueueing.
+MAC_STATE = {
+    "ready": False,
+    "url": "",
+    "last_seen": None,
+    "note": "",
+}
+_mac_lock = threading.Lock()
 
 
 def utc_minus_5():
@@ -165,6 +174,77 @@ def load_actual():
     if saved is not None:
         return clean_entries(saved)
     return SCHEDULE_STATE["assignments"]
+
+
+# ---- last_fetch map: FULL_ID -> { "YYYY-MM": iso_ts } ----
+
+LAST_FETCH_PATH = os.path.join(DATA_DIR, "last_fetch.json")
+
+
+def read_last_fetch():
+    try:
+        with open(LAST_FETCH_PATH, encoding='utf-8') as f:
+            m = json.load(f)
+            return m if isinstance(m, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_last_fetch(m):
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(m, f, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, LAST_FETCH_PATH)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def record_fetch(full_id, month_start):
+    """Note that (full_id, YYYY-MM) was just fetched. Called on successful /upload."""
+    ym = month_start[:7]
+    with _fetch_ts_lock:
+        m = read_last_fetch()
+        m.setdefault(full_id, {})[ym] = utc_minus_5().isoformat()
+        write_last_fetch(m)
+
+
+def fetched_recently(full_id, month_start, minutes=RECENT_FETCH_MINUTES):
+    ym = month_start[:7]
+    with _fetch_ts_lock:
+        m = read_last_fetch()
+    ts = (m.get(full_id) or {}).get(ym)
+    if not ts:
+        return False
+    try:
+        when = datetime.fromisoformat(ts)
+    except ValueError:
+        return False
+    return (utc_minus_5() - when) < timedelta(minutes=minutes)
+
+
+# ---- MAC_STATE helpers ----
+
+def mac_is_ready():
+    with _mac_lock:
+        if not MAC_STATE["ready"] or not MAC_STATE["last_seen"]:
+            return False
+        try:
+            last = datetime.fromisoformat(MAC_STATE["last_seen"])
+        except ValueError:
+            return False
+        return (utc_minus_5() - last).total_seconds() < MAC_HEARTBEAT_TTL_SECONDS
+
+
+def mac_snapshot():
+    with _mac_lock:
+        return dict(MAC_STATE)
 
 
 def load_crew_names():
@@ -363,41 +443,37 @@ def month_has_data(assignments, year, month):
     return False
 
 
-def should_request(assignments, year, month, now):
+def should_request(full_id, assignments, year, month, now):
+    """Current/future always -> yes (unless recently fetched). Past -> only if empty."""
+    month_start = f"{year:04d}-{month:02d}-01"
+    if fetched_recently(full_id, month_start):
+        return False
     if (year, month) >= (now.year, now.month):
         return True
     return not month_has_data(assignments, year, month)
 
 
 def enqueue_request(full_id, month_start):
-    """
-    At most one pending job per (FULL_ID). A new enqueue for a different month
-    cancels any older *pending* (not yet claimed) job for the same crew.
-    A job already `claimed` is left alone — the Mac is already working on it.
-    """
     now_iso = utc_minus_5().isoformat()
     cutoff = (utc_minus_5() - timedelta(minutes=PENDING_TTL_MINUTES)).isoformat()
     with _pending_lock:
-        # Expire stale pendings
         for j in list(PENDING.values()):
             if j["status"] == "pending" and j["created"] < cutoff:
                 j["status"] = "expired"
                 logger.info(f"Expired pending job {j['id']} for {j['crew_id']} {j['date']}")
 
-        # If the same month is already pending/claimed, reuse it
         for job in PENDING.values():
             if (job["crew_id"] == full_id
                     and job["date"] == month_start
                     and job["status"] in ("pending", "claimed")):
                 return job
 
-        # Cancel other *pending* jobs for the same crew (last-one-wins)
         for j in PENDING.values():
             if (j["crew_id"] == full_id
                     and j["date"] != month_start
                     and j["status"] == "pending"):
                 j["status"] = "cancelled"
-                logger.info(f"Cancelled pending job {j['id']} for {j['crew_id']} {j['date']} (superseded by {month_start})")
+                logger.info(f"Cancelled pending {j['id']} for {j['crew_id']} {j['date']} (superseded by {month_start})")
 
         job = {
             "id": uuid.uuid4().hex,
@@ -413,7 +489,6 @@ def enqueue_request(full_id, month_start):
 
 
 def find_active_job(full_id):
-    """Return the single pending or claimed job for a crew, if any."""
     with _pending_lock:
         for j in PENDING.values():
             if j["crew_id"] == full_id and j["status"] in ("pending", "claimed"):
@@ -435,6 +510,28 @@ def close_request(request_id):
 @app.route('/')
 def index():
     return redirect(url_for('calendar_view'))
+
+
+@app.route('/mac/heartbeat', methods=['POST'])
+def mac_heartbeat():
+    """The Mac poller pings this every loop with its current URL and readiness."""
+    body = request.get_json(silent=True) or {}
+    ready = bool(body.get("ready"))
+    url = str(body.get("url") or "")
+    note = str(body.get("note") or "")
+    with _mac_lock:
+        MAC_STATE["ready"] = ready
+        MAC_STATE["url"] = url
+        MAC_STATE["note"] = note
+        MAC_STATE["last_seen"] = utc_minus_5().isoformat()
+    return jsonify({"success": True})
+
+
+@app.route('/mac/status')
+def mac_status():
+    snap = mac_snapshot()
+    snap["is_fresh"] = mac_is_ready()
+    return jsonify({"success": True, **snap})
 
 
 @app.route('/upload', methods=['GET', 'POST'])
@@ -476,6 +573,9 @@ def upload():
         try:
             result = save_actual_window(full_id, data, min(dates), max(dates))
             logger.info(f"Upload saved for FULL_ID {full_id}: {result}")
+            # Mark the month(s) covered by this payload as "just fetched"
+            for ym in {(d[:7] + "-01") for d in dates}:
+                record_fetch(full_id, ym)
         except (ValueError, RuntimeError) as e:
             logger.error(f"Upload failed for FULL_ID {full_id}: {e}")
             if request.is_json:
@@ -571,8 +671,11 @@ def refresh_month():
     else:
         full_id = SCHEDULE_STATE["crew_id"] or OWN_FULL_ID
 
-    job = enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
-    logger.info(f"Force-refresh {job['id']} FULL_ID={full_id} {year}-{month:02d}")
+    if mac_is_ready():
+        job = enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
+        logger.info(f"Force-refresh {job['id']} FULL_ID={full_id} {year}-{month:02d}")
+    else:
+        logger.info(f"Force-refresh skipped for {full_id} {year}-{month:02d} — Mac not ready")
 
     args = {'year': year, 'month': month}
     if crew is not None:
@@ -647,36 +750,41 @@ def calendar_view():
 
     # ---- Fetch banner ----
     data_in_month = month_has_data(assignments, year, month)
-    request_needed = should_request(assignments, year, month, now)
     req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_FULL_ID)
     month_start = f"{year:04d}-{month:02d}-01"
 
-    # Active job for this crew (only one possible now)
+    mac_ready = mac_is_ready()
     active_job = find_active_job(req_full_id)
 
     pending_request_id = None
     pending_status = None
     pending_age = None
     fetch_banner = None
+    fetch_is_live = False
+    mac_not_ready = False
 
-    if active_job and active_job["date"] == month_start:
-        # Matches the month we're viewing — show it
+    if not mac_ready:
+        # Mac offline or tab is off-portal: show the honest message, do not enqueue.
+        mac_not_ready = True
+        fetch_banner = f"MAC NOT READY — open the Mac poller and log in"
+    elif active_job and active_job["date"] == month_start:
         pending_request_id = active_job["id"]
         pending_status = active_job["status"]
         pending_age = int((now - datetime.fromisoformat(active_job["created"])).total_seconds())
+        fetch_is_live = True
         fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
                         if data_in_month else
                         f"Fetching {get_month_name(year, month)} from the Mac…")
-    elif request_needed:
+    elif should_request(req_full_id, assignments, year, month, now):
         job = enqueue_request(req_full_id, month_start)
         pending_request_id = job["id"]
         pending_status = job["status"]
         pending_age = 0
+        fetch_is_live = True
         fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
                         if data_in_month else
                         f"Fetching {get_month_name(year, month)} from the Mac…")
     elif active_job:
-        # An active job exists for a *different* month (claimed, can't cancel) — say so honestly
         fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)} (Mac busy with another month)"
     else:
         fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)}"
@@ -703,7 +811,8 @@ def calendar_view():
         toggle_url=toggle_url,
         toggle_label=toggle_label,
         fetch_banner=fetch_banner,
-        fetch_is_live=bool(pending_request_id),
+        fetch_is_live=fetch_is_live,
+        mac_not_ready=mac_not_ready,
         pending_request_id=pending_request_id or "",
         pending_status=pending_status or "",
         pending_age=pending_age or 0,
@@ -727,56 +836,4 @@ def save_colleague_actual(crew_id):
     if not isinstance(data, list):
         return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
     try:
-        result = save_actual_window(crew_id, data, start, end)
-    except (ValueError, RuntimeError) as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-    return jsonify({'success': True, 'crew_id': crew_id, **result})
-
-
-@app.route('/colleague/<crew_id>')
-def read_colleague(crew_id):
-    if not valid_crew_id(crew_id):
-        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
-    saved = read_roster_with_fallback(crew_id)
-    if saved is None:
-        return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
-    data = clean_entries(saved)
-    dates = [(a.get('StartDate') or '')[:10] for a in data if a.get('StartDate')]
-    return jsonify({
-        'success': True,
-        'crew_id': crew_id,
-        'count': len(data),
-        'first': min(dates) if dates else None,
-        'last': max(dates) if dates else None,
-        'assignments': data,
-    })
-
-
-@app.route('/colleagues')
-def list_colleagues():
-    ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
-                 if name.endswith('.json') and name[:-5] != 'id_map' and valid_crew_id(name[:-5]))
-    return jsonify({'crew_ids': ids})
-
-
-@app.route('/paxlist')
-def paxlist_page():
-    pretty = json.dumps(PAX_STATE["data"], indent=2, ensure_ascii=False) if PAX_STATE["data"] else None
-    return render_template('passengers.html', pretty=pretty, crew_names=crew_names)
-
-
-@app.route('/paxlist/upload', methods=['POST'])
-def paxlist_upload():
-    data, error = read_json_input('pax_file', 'pax_pasted')
-    if error:
-        return error, 400
-    if not isinstance(data, dict):
-        return "Expected the passenger list object", 400
-    PAX_STATE["data"] = data
-    logger.info(f"Loaded passenger list ({len(data.get('passengers', []))} passengers)")
-    return redirect(url_for('paxlist_page'))
-
-
-if __name__ == "__main__":
-    logger.info("Starting schedule and passenger viewer (uploads only)")
-    app.run(host='0.0.0.0', port=8000, debug=False)
+        result = save

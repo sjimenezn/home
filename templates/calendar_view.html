@@ -193,6 +193,17 @@
             border: 2px solid #a5d6a7; border-top-color: transparent; border-radius: 50%;
             vertical-align: middle; animation: spin 0.8s linear infinite;
         }
+        .fetch-banner .status-line {
+            display: block; margin-top: 6px; font-size: 0.75em; font-weight: 400;
+            opacity: 0.85;
+        }
+        .fetch-banner .status-line .dot {
+            display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+            margin-right: 6px; vertical-align: middle;
+        }
+        .fetch-banner .status-line .dot.waiting { background: #ffb74d; }
+        .fetch-banner .status-line .dot.fetching { background: #81c784; }
+        .fetch-banner .status-line .dot.slow { background: #e57373; }
         h1 { margin: 0 0 5px 0; font-size: 1.32em; text-align: center; cursor: default; color: #ffc107; }
         .pdf-button-group {
             display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 15px 0;
@@ -375,9 +386,17 @@
 
             {% if fetch_banner %}
             <div class="fetch-banner {% if fetch_is_live %}live{% else %}cached{% endif %}"
-                 {% if pending_request_id %}data-request-id="{{ pending_request_id }}"{% endif %}>
+                 {% if pending_request_id %}data-request-id="{{ pending_request_id }}"{% endif %}
+                 {% if pending_status %}data-initial-status="{{ pending_status }}"{% endif %}
+                 {% if pending_age %}data-initial-age="{{ pending_age }}"{% endif %}>
                 {% if fetch_is_live %}<span class="spinner"></span>{% endif %}
                 {{ fetch_banner }}
+                {% if pending_request_id %}
+                <span class="status-line" id="fetchStatus">
+                    <span class="dot waiting"></span>
+                    <span id="fetchStatusText">Contacting Mac…</span>
+                </span>
+                {% endif %}
             </div>
             {% endif %}
 
@@ -481,7 +500,6 @@
         window.location.href = url.toString();
     }
 
-    // Force-refresh the current month via /refresh (works even for past months with data)
     function refreshCurrentMonth() {
         const floatingBtn = document.querySelector('.floating-button');
         floatingBtn.classList.add('loading');
@@ -493,7 +511,6 @@
         url.searchParams.set('month', currentMonth);
         const crew = new URL(window.location).searchParams.get('crew');
         if (crew) url.searchParams.set('crew', crew);
-
         window.location.href = url.toString();
     }
 
@@ -502,23 +519,55 @@
             document.getElementById('loadingOverlay').style.display = 'none';
         }, 500);
 
-        // Poll the in-flight job; reload once it finishes.
         const banner = document.querySelector('.fetch-banner[data-request-id]');
-        if (banner) {
-            const reqId = banner.getAttribute('data-request-id');
-            const t = setInterval(() => {
-                fetch('/requests/' + reqId)
-                    .then(r => r.json())
-                    .then(j => {
-                        if (j.status === 'done' || j.status === 'error') {
-                            clearInterval(t);
-                            window.location.reload();
-                        }
-                    })
-                    .catch(() => {});
-            }, 3000);
-            setTimeout(() => clearInterval(t), 5 * 60 * 1000);
+        if (!banner) return;
+
+        const reqId = banner.getAttribute('data-request-id');
+        const statusEl = document.getElementById('fetchStatusText');
+        const dotEl = banner.querySelector('.status-line .dot');
+
+        function setStatus(text, cls) {
+            if (statusEl) statusEl.textContent = text;
+            if (dotEl) dotEl.className = 'dot ' + cls;
         }
+
+        function tick() {
+            fetch('/requests/' + reqId)
+                .then(r => r.json())
+                .then(j => {
+                    if (!j.success) { setStatus('Request not found — reloading…', 'slow'); return; }
+
+                    if (j.status === 'done' || j.status === 'error') {
+                        window.location.reload();
+                        return;
+                    }
+
+                    const age = j.age_seconds || 0;
+                    const claimedAgo = j.claimed_seconds_ago;
+
+                    if (j.status === 'pending') {
+                        if (age > 45) {
+                            setStatus(`Waiting for Mac… ${age}s (Mac may be offline)`, 'slow');
+                        } else {
+                            setStatus(`Waiting for Mac… ${age}s`, 'waiting');
+                        }
+                    } else if (j.status === 'claimed') {
+                        if (claimedAgo !== null && claimedAgo > 45) {
+                            setStatus(`Mac is fetching… ${claimedAgo}s (taking long)`, 'slow');
+                        } else {
+                            setStatus(`Mac is fetching… ${claimedAgo || 0}s`, 'fetching');
+                        }
+                    } else {
+                        // cancelled / expired
+                        setStatus(`Superseded (${j.status}) — reloading…`, 'slow');
+                    }
+                })
+                .catch(() => setStatus('Network hiccup — retrying…', 'slow'));
+        }
+
+        tick();
+        const timer = setInterval(tick, 2000);
+        setTimeout(() => clearInterval(timer), 6 * 60 * 1000);
     });
     </script>
 </body>

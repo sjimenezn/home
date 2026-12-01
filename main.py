@@ -34,16 +34,16 @@ _fetch_ts_lock = threading.Lock()
 PENDING = {}
 _pending_lock = threading.Lock()
 
-# How long a pending job may sit unclaimed before it expires.
+# Pending jobs older than this are expired (dead Mac).
 PENDING_TTL_MINUTES = 10
 
-# Suppress re-enqueue for a month if we fetched it recently (breaks the reload loop).
-RECENT_FETCH_MINUTES = 5
+# A month fetched within this window will NOT auto-re-enqueue.
+# Increase to be safer against reload loops.
+RECENT_FETCH_MINUTES = 30
 
 # How long a Mac heartbeat is considered fresh.
 MAC_HEARTBEAT_TTL_SECONDS = 30
 
-# MAC_STATE: set by the Mac's heartbeat. The calendar checks .ready before enqueueing.
 MAC_STATE = {
     "ready": False,
     "url": "",
@@ -176,7 +176,7 @@ def load_actual():
     return SCHEDULE_STATE["assignments"]
 
 
-# ---- last_fetch map: FULL_ID -> { "YYYY-MM": iso_ts } ----
+# ---- last_fetch: FULL_ID -> { "YYYY-MM": iso_ts } ----
 
 LAST_FETCH_PATH = os.path.join(DATA_DIR, "last_fetch.json")
 
@@ -207,7 +207,6 @@ def write_last_fetch(m):
 
 
 def record_fetch(full_id, month_start):
-    """Note that (full_id, YYYY-MM) was just fetched. Called on successful /upload."""
     ym = month_start[:7]
     with _fetch_ts_lock:
         m = read_last_fetch()
@@ -229,7 +228,7 @@ def fetched_recently(full_id, month_start, minutes=RECENT_FETCH_MINUTES):
     return (utc_minus_5() - when) < timedelta(minutes=minutes)
 
 
-# ---- MAC_STATE helpers ----
+# ---- MAC_STATE ----
 
 def mac_is_ready():
     with _mac_lock:
@@ -431,7 +430,7 @@ def save_actual_window(full_id, data, start, end):
     return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
 
 
-# ---- Request queue helpers ----
+# ---- Request queue ----
 
 def month_has_data(assignments, year, month):
     if not assignments:
@@ -444,13 +443,19 @@ def month_has_data(assignments, year, month):
 
 
 def should_request(full_id, assignments, year, month, now):
-    """Current/future always -> yes (unless recently fetched). Past -> only if empty."""
+    """
+    Auto-enqueue rules:
+      - if this month was fetched recently -> never (blocks reload loop)
+      - if month already has data -> never (user can ↻ to force)
+      - if month has NO data -> yes (past or future)
+    Force-refresh is handled separately by /refresh.
+    """
     month_start = f"{year:04d}-{month:02d}-01"
     if fetched_recently(full_id, month_start):
         return False
-    if (year, month) >= (now.year, now.month):
-        return True
-    return not month_has_data(assignments, year, month)
+    if month_has_data(assignments, year, month):
+        return False
+    return True
 
 
 def enqueue_request(full_id, month_start):
@@ -514,15 +519,11 @@ def index():
 
 @app.route('/mac/heartbeat', methods=['POST'])
 def mac_heartbeat():
-    """The Mac poller pings this every loop with its current URL and readiness."""
     body = request.get_json(silent=True) or {}
-    ready = bool(body.get("ready"))
-    url = str(body.get("url") or "")
-    note = str(body.get("note") or "")
     with _mac_lock:
-        MAC_STATE["ready"] = ready
-        MAC_STATE["url"] = url
-        MAC_STATE["note"] = note
+        MAC_STATE["ready"] = bool(body.get("ready"))
+        MAC_STATE["url"] = str(body.get("url") or "")
+        MAC_STATE["note"] = str(body.get("note") or "")
         MAC_STATE["last_seen"] = utc_minus_5().isoformat()
     return jsonify({"success": True})
 
@@ -573,7 +574,6 @@ def upload():
         try:
             result = save_actual_window(full_id, data, min(dates), max(dates))
             logger.info(f"Upload saved for FULL_ID {full_id}: {result}")
-            # Mark the month(s) covered by this payload as "just fetched"
             for ym in {(d[:7] + "-01") for d in dates}:
                 record_fetch(full_id, ym)
         except (ValueError, RuntimeError) as e:
@@ -764,9 +764,8 @@ def calendar_view():
     mac_not_ready = False
 
     if not mac_ready:
-        # Mac offline or tab is off-portal: show the honest message, do not enqueue.
         mac_not_ready = True
-        fetch_banner = f"MAC NOT READY — open the Mac poller and log in"
+        fetch_banner = "MAC NOT READY — open the Mac poller and log in"
     elif active_job and active_job["date"] == month_start:
         pending_request_id = active_job["id"]
         pending_status = active_job["status"]
@@ -836,4 +835,56 @@ def save_colleague_actual(crew_id):
     if not isinstance(data, list):
         return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
     try:
-        result = save
+        result = save_actual_window(crew_id, data, start, end)
+    except (ValueError, RuntimeError) as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+    return jsonify({'success': True, 'crew_id': crew_id, **result})
+
+
+@app.route('/colleague/<crew_id>')
+def read_colleague(crew_id):
+    if not valid_crew_id(crew_id):
+        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
+    saved = read_roster_with_fallback(crew_id)
+    if saved is None:
+        return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
+    data = clean_entries(saved)
+    dates = [(a.get('StartDate') or '')[:10] for a in data if a.get('StartDate')]
+    return jsonify({
+        'success': True,
+        'crew_id': crew_id,
+        'count': len(data),
+        'first': min(dates) if dates else None,
+        'last': max(dates) if dates else None,
+        'assignments': data,
+    })
+
+
+@app.route('/colleagues')
+def list_colleagues():
+    ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
+                 if name.endswith('.json') and name[:-5] != 'id_map' and valid_crew_id(name[:-5]))
+    return jsonify({'crew_ids': ids})
+
+
+@app.route('/paxlist')
+def paxlist_page():
+    pretty = json.dumps(PAX_STATE["data"], indent=2, ensure_ascii=False) if PAX_STATE["data"] else None
+    return render_template('passengers.html', pretty=pretty, crew_names=crew_names)
+
+
+@app.route('/paxlist/upload', methods=['POST'])
+def paxlist_upload():
+    data, error = read_json_input('pax_file', 'pax_pasted')
+    if error:
+        return error, 400
+    if not isinstance(data, dict):
+        return "Expected the passenger list object", 400
+    PAX_STATE["data"] = data
+    logger.info(f"Loaded passenger list ({len(data.get('passengers', []))} passengers)")
+    return redirect(url_for('paxlist_page'))
+
+
+if __name__ == "__main__":
+    logger.info("Starting schedule and passenger viewer (uploads only)")
+    app.run(host='0.0.0.0', port=8000, debug=False)

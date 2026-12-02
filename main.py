@@ -10,8 +10,9 @@ import uuid
 import logging
 import tempfile
 import threading
+import shutil
 from datetime import datetime, timedelta, timezone
-from flask import Flask, render_template, request, redirect, url_for, jsonify
+from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response
 from flask_cors import CORS
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -24,8 +25,6 @@ PAX_STATE = {"data": None}
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
-
-OWN_FULL_ID = "1032385184"
 
 _file_lock = threading.Lock()
 _id_map_lock = threading.Lock()
@@ -134,14 +133,16 @@ def remember_ids(full_id, unique_id):
             m[full_id] = unique_id
             write_id_map(m)
 
+    # Copy the unique file to the full file so both exist
     old_path = colleague_path(unique_id)
     new_path = colleague_path(full_id)
+    
     if os.path.exists(old_path) and not os.path.exists(new_path):
         try:
-            os.replace(old_path, new_path)
-            logger.info(f"Migrated roster {unique_id}.json -> {full_id}.json")
+            shutil.copy2(old_path, new_path)
+            logger.info(f"Copied roster {unique_id}.json -> {full_id}.json")
         except OSError as e:
-            logger.error(f"Migration failed {old_path} -> {new_path}: {e}")
+            logger.error(f"Copy failed {old_path} -> {new_path}: {e}")
 
 
 def read_roster_with_fallback(full_id):
@@ -164,9 +165,14 @@ def read_roster_with_fallback(full_id):
 
 
 def load_actual():
-    saved = read_roster_with_fallback(OWN_FULL_ID)
-    if saved is not None:
-        return clean_entries(saved)
+    # 1. Try the 8-digit unique ID first (where the bookmarklet saves the fresh data)
+    id_map = read_id_map()
+    for full_id, unique_id in id_map.items():
+        saved_unique = read_roster_file(colleague_path(unique_id))
+        if saved_unique is not None:
+            return clean_entries(saved_unique)
+
+    # 2. Fallback to the memory state
     return SCHEDULE_STATE["assignments"]
 
 
@@ -438,12 +444,9 @@ def month_has_data(assignments, year, month):
 
 def should_request(full_id, assignments, year, month, now):
     month_start = f"{year:04d}-{month:02d}-01"
-    
-    # NEW: If it's the current month or a future month, ALWAYS request it
     current_month_start = now.strftime('%Y-%m-01')
     if month_start >= current_month_start:
         return True
-        
     if fetched_recently(full_id, month_start):
         return False
     if month_has_data(assignments, year, month):
@@ -541,17 +544,19 @@ def upload():
             return jsonify({"success": False, "error": "Invalid JSON payload"}), 400
             
         data = req_data.get('data')
-        full_id = req_data.get('crew_id')
+        full_id = req_data.get('crew_id') # This is the FULL ID (e.g. 1032385184)
         if not full_id:
-            full_id = OWN_FULL_ID
+            return jsonify({"success": False, "error": "Missing crew_id"}), 400
         full_id = str(full_id)
         
-        unique_id = req_data.get('unique_id')
+        unique_id = req_data.get('unique_id') # This is the UNIQUE ID (e.g. 32385184)
         request_id = req_data.get('request_id')
         error = None
     else:
         data, error = read_json_input('capture', 'pasted')
-        full_id = (request.form.get('crew_id') or '').strip() or OWN_FULL_ID
+        full_id = (request.form.get('crew_id') or '').strip()
+        if not full_id:
+            return "Missing crew ID", 400
 
     if error:
         logger.error(f"Error reading input: {error}")
@@ -563,9 +568,8 @@ def upload():
 
     remember_ids(full_id, unique_id)
 
-    if full_id == OWN_FULL_ID:
-        SCHEDULE_STATE["assignments"] = data
-        SCHEDULE_STATE["crew_id"] = full_id
+    SCHEDULE_STATE["assignments"] = data
+    SCHEDULE_STATE["crew_id"] = full_id
 
     dates = [(a.get('StartDate') or '')[:10] for a in clean_entries(data) if a.get('StartDate')]
     if dates:
@@ -573,7 +577,6 @@ def upload():
             result = save_actual_window(full_id, data, min(dates), max(dates))
             logger.info(f"Upload saved for FULL_ID {full_id}: {result}")
             
-            # NEW: Only record fetch for past months. Present/future should always update.
             current_month_start = utc_minus_5().strftime('%Y-%m-01')
             for ym in {(d[:7] + "-01") for d in dates}:
                 if ym < current_month_start:
@@ -674,7 +677,9 @@ def refresh_month():
             return "Invalid crew ID", 400
         full_id = crew
     else:
-        full_id = SCHEDULE_STATE["crew_id"] or OWN_FULL_ID
+        full_id = SCHEDULE_STATE["crew_id"]
+        if not full_id:
+            return "No default crew ID set", 400
 
     if mac_is_ready():
         job = enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
@@ -755,11 +760,11 @@ def calendar_view():
 
     # ---- Fetch banner ----
     data_in_month = month_has_data(assignments, year, month)
-    req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or OWN_FULL_ID)
+    req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or "")
     month_start = f"{year:04d}-{month:02d}-01"
 
     mac_ready = mac_is_ready()
-    active_job = find_active_job(req_full_id)
+    active_job = find_active_job(req_full_id) if req_full_id else None
 
     pending_request_id = None
     pending_status = None
@@ -779,7 +784,7 @@ def calendar_view():
         fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
                         if data_in_month else
                         f"Fetching {get_month_name(year, month)} from the Mac…")
-    elif should_request(req_full_id, assignments, year, month, now):
+    elif req_full_id and should_request(req_full_id, assignments, year, month, now):
         job = enqueue_request(req_full_id, month_start)
         pending_request_id = job["id"]
         pending_status = job["status"]
@@ -793,7 +798,7 @@ def calendar_view():
     else:
         fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)}"
 
-    return render_template('calendar_view.html',
+    html = render_template('calendar_view.html',
         schedule_data=schedule_data,
         last_fetch=None,
         total_days=total_days,
@@ -821,6 +826,12 @@ def calendar_view():
         pending_status=pending_status or "",
         pending_age=pending_age or 0,
     )
+    
+    response = make_response(html)
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
+    return response
 
 
 @app.route('/colleague/<crew_id>/actual', methods=['POST'])

@@ -2,6 +2,14 @@
 """
 Crew schedule and passenger list viewer. Data comes from uploads only.
 The app makes no calls to Avianca.
+
+ID vocabulary:
+  full_id   = the cedula typed into the page's input. Keys roster files, the dropdown, and state.
+  unique_id = the internal ID from crewMemberUniqueId in the response. Stored in id_map.json.
+
+Paired upload (bookmarklet):
+  {"own": {"crew_id": cedula, "unique_id": "32385184", "data": [...]},
+   "target": {"crew_id": cedula, "unique_id": "...", "data": [...]}}
 """
 
 import os
@@ -10,7 +18,6 @@ import uuid
 import logging
 import tempfile
 import threading
-import shutil
 from datetime import datetime, timedelta, timezone
 from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response
 from flask_cors import CORS
@@ -20,66 +27,62 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 
-SCHEDULE_STATE = {"scheduled": None, "assignments": None, "crew_id": None}
-PAX_STATE = {"data": None}
+DEFAULT_OWN_FULL_ID = "1032385184"
+OWN_UNIQUE_ID = "32385184"
+PENDING_TTL_MINUTES = 10
+CLAIM_TIMEOUT_MINUTES = 5
+RECENT_FETCH_MINUTES = 30
+MAC_HEARTBEAT_TTL_SECONDS = 30
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
+ID_MAP_PATH = os.path.join(DATA_DIR, "id_map.json")
+LAST_FETCH_PATH = os.path.join(DATA_DIR, "last_fetch.json")
+STATE_PATH = os.path.join(DATA_DIR, "state.json")
+RESERVED_NAMES = {"id_map", "last_fetch", "state"}
+
+PAX_STATE = {"data": None}
+SCHEDULE_STATE = {"scheduled": None}
+
 _file_lock = threading.Lock()
-_id_map_lock = threading.Lock()
-_fetch_ts_lock = threading.Lock()
-
-PENDING = {}
+_meta_lock = threading.Lock()
 _pending_lock = threading.Lock()
-
-PENDING_TTL_MINUTES = 10
-RECENT_FETCH_MINUTES = 30
-MAC_HEARTBEAT_TTL_SECONDS = 30
-
-MAC_STATE = {
-    "ready": False,
-    "url": "",
-    "last_seen": None,
-    "note": "",
-}
 _mac_lock = threading.Lock()
 
+PENDING = {}
+MAC_STATE = {"ready": False, "url": "", "last_seen": None, "note": ""}
 
-def utc_minus_5():
+
+# ---------- time and validation ----------
+
+def now_local():
     return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=5)
 
 
-def valid_crew_id(value):
-    return bool(value) and str(value).isdigit() and 4 <= len(str(value)) <= 10
+def valid_id(value):
+    value = str(value or "")
+    return value.isdigit() and 4 <= len(value) <= 10
 
 
-def colleague_path(crew_id):
-    return os.path.join(DATA_DIR, f"{crew_id}.json")
+# ---------- atomic JSON files ----------
 
-
-def clean_entries(data):
-    if not isinstance(data, list):
-        return []
-    return [a for a in data if isinstance(a, dict)]
-
-
-def read_roster_file(path):
+def read_json(path, default):
     try:
         with open(path, encoding='utf-8') as f:
             return json.load(f)
     except FileNotFoundError:
-        return None
+        return default
     except (OSError, ValueError) as e:
         logger.error(f"Could not read {path}: {e}")
         return None
 
 
-def write_roster_file(path, data):
+def write_json(path, data):
     fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(data, f)
+            json.dump(data, f, indent=2, sort_keys=True)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -89,146 +92,325 @@ def write_roster_file(path, data):
         raise
 
 
-# ---- id_map: FULL_ID -> UNIQUE_ID ----
+# ---------- state: own cedula ----------
 
-ID_MAP_PATH = os.path.join(DATA_DIR, "id_map.json")
+def get_own_full_id():
+    state = read_json(STATE_PATH, {}) or {}
+    own = str(state.get("own_full_id") or "")
+    return own if valid_id(own) else DEFAULT_OWN_FULL_ID
 
+
+def set_own_full_id(full_id):
+    with _meta_lock:
+        state = read_json(STATE_PATH, {}) or {}
+        state["own_full_id"] = full_id
+        write_json(STATE_PATH, state)
+
+
+# ---------- id_map: full_id -> unique_id ----------
 
 def read_id_map():
-    try:
-        with open(ID_MAP_PATH, encoding='utf-8') as f:
-            m = json.load(f)
-            return m if isinstance(m, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as e:
-        logger.error(f"id_map unreadable: {e}")
-        return {}
-
-
-def write_id_map(m):
-    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(m, f, indent=2, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, ID_MAP_PATH)
-    except Exception:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
+    m = read_json(ID_MAP_PATH, {})
+    return m if isinstance(m, dict) else {}
 
 
 def remember_ids(full_id, unique_id):
-    if not valid_crew_id(full_id):
+    if not valid_id(unique_id):
         return
-    unique_id = str(unique_id or "").strip()
-    if not (unique_id.isdigit() and 4 <= len(unique_id) <= 10):
-        return
-
-    with _id_map_lock:
+    with _meta_lock:
         m = read_id_map()
         if m.get(full_id) != unique_id:
             m[full_id] = unique_id
-            write_id_map(m)
-
-    # Copy the unique file to the full file so both exist
-    old_path = colleague_path(unique_id)
-    new_path = colleague_path(full_id)
-    
-    if os.path.exists(old_path) and not os.path.exists(new_path):
-        try:
-            shutil.copy2(old_path, new_path)
-            logger.info(f"Copied roster {unique_id}.json -> {full_id}.json")
-        except OSError as e:
-            logger.error(f"Copy failed {old_path} -> {new_path}: {e}")
+            write_json(ID_MAP_PATH, m)
+            logger.info(f"Linked cedula {full_id} to unique ID {unique_id}")
 
 
-def read_roster_with_fallback(full_id):
-    saved = read_roster_file(colleague_path(full_id))
-    if saved is not None:
-        return saved
-    alt = read_id_map().get(full_id)
-    if not alt:
-        return None
-    saved = read_roster_file(colleague_path(alt))
-    if saved is None:
-        return None
-    try:
-        write_roster_file(colleague_path(full_id), saved)
-        os.replace(colleague_path(alt), colleague_path(alt) + ".bak")
-        logger.info(f"Read-migration: {alt}.json -> {full_id}.json")
-    except OSError as e:
-        logger.error(f"Read-migration failed: {e}")
-    return saved
+# ---------- rosters ----------
+
+def roster_path(full_id):
+    return os.path.join(DATA_DIR, f"{full_id}.json")
 
 
-def load_actual():
-    # 1. Try the 8-digit unique ID first (where the bookmarklet saves the fresh data)
-    id_map = read_id_map()
-    for full_id, unique_id in id_map.items():
-        saved_unique = read_roster_file(colleague_path(unique_id))
-        if saved_unique is not None:
-            return clean_entries(saved_unique)
-
-    # 2. Fallback to the memory state
-    return SCHEDULE_STATE["assignments"]
+def clean_entries(data):
+    if not isinstance(data, list):
+        return []
+    return [a for a in data if isinstance(a, dict)]
 
 
-# ---- last_fetch: FULL_ID -> { "YYYY-MM": iso_ts } ----
-
-LAST_FETCH_PATH = os.path.join(DATA_DIR, "last_fetch.json")
-
-
-def read_last_fetch():
-    try:
-        with open(LAST_FETCH_PATH, encoding='utf-8') as f:
-            m = json.load(f)
-            return m if isinstance(m, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        return {}
+def read_roster(full_id):
+    """Returns the roster list, or None if missing or unreadable."""
+    return read_json(roster_path(full_id), None)
 
 
-def write_last_fetch(m):
-    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(m, f, indent=2, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, LAST_FETCH_PATH)
-    except Exception:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
+def merge_window(existing, incoming, start, end):
+    kept = [a for a in clean_entries(existing)
+            if not (start <= (a.get('StartDate') or '')[:10] <= end)]
+    merged = kept + incoming
+    merged.sort(key=lambda a: a.get('StartDate') or '')
+    return merged
 
 
-def record_fetch(full_id, month_start):
-    ym = month_start[:7]
-    with _fetch_ts_lock:
-        m = read_last_fetch()
-        m.setdefault(full_id, {})[ym] = utc_minus_5().isoformat()
-        write_last_fetch(m)
+def plan_roster_window(full_id, data):
+    """Computes the merged roster and stats without writing. Raises RuntimeError if unreadable."""
+    entries = clean_entries(data)
+    dates = [(a.get('StartDate') or '')[:10] for a in entries if a.get('StartDate')]
+    if not dates:
+        raise ValueError(f"No dated entries for {full_id}")
+    start, end = min(dates), max(dates)
+    incoming = [a for a in entries if start <= (a.get('StartDate') or '')[:10] <= end]
+    existing = []
+    if os.path.exists(roster_path(full_id)):
+        existing = read_roster(full_id)
+        if existing is None:
+            raise RuntimeError(f"Saved roster for {full_id} is unreadable. Fix or delete it.")
+    merged = merge_window(existing, incoming, start, end)
+    return {'full_id': full_id, 'start': start, 'end': end,
+            'merged': merged, 'saved_in_window': len(incoming)}
 
 
-def fetched_recently(full_id, month_start, minutes=RECENT_FETCH_MINUTES):
-    ym = month_start[:7]
-    with _fetch_ts_lock:
-        m = read_last_fetch()
-    ts = (m.get(full_id) or {}).get(ym)
+def commit_roster_plans(plans):
+    """Writes all planned rosters under one lock. Called only after every plan validated."""
+    with _file_lock:
+        for p in plans:
+            write_json(roster_path(p['full_id']), p['merged'])
+    for p in plans:
+        logger.info(f"Saved {p['saved_in_window']} records in {p['start']}..{p['end']} "
+                    f"for {p['full_id']}; total {len(p['merged'])}")
+
+
+def save_roster_window(full_id, data):
+    """Single-roster save used by manual uploads."""
+    plan = plan_roster_window(full_id, data)
+    commit_roster_plans([plan])
+    return {'window': [plan['start'], plan['end']],
+            'saved_in_window': plan['saved_in_window'], 'total': len(plan['merged'])}
+
+
+def load_own_roster():
+    return read_roster(get_own_full_id())
+
+
+# ---------- last fetch: full_id -> { "YYYY-MM": iso } ----------
+
+def record_fetch(full_id, month_key):
+    with _meta_lock:
+        m = read_json(LAST_FETCH_PATH, {}) or {}
+        m.setdefault(full_id, {})[month_key] = now_local().isoformat()
+        write_json(LAST_FETCH_PATH, m)
+
+
+def last_fetch_iso(full_id, month_key):
+    m = read_json(LAST_FETCH_PATH, {}) or {}
+    return (m.get(full_id) or {}).get(month_key)
+
+
+def fetched_recently(full_id, month_key, minutes=RECENT_FETCH_MINUTES):
+    ts = last_fetch_iso(full_id, month_key)
     if not ts:
         return False
     try:
-        when = datetime.fromisoformat(ts)
+        return (now_local() - datetime.fromisoformat(ts)) < timedelta(minutes=minutes)
     except ValueError:
         return False
-    return (utc_minus_5() - when) < timedelta(minutes=minutes)
 
 
-# ---- MAC_STATE ----
+def format_acquired(full_id, month_key):
+    ts = last_fetch_iso(full_id, month_key)
+    if not ts:
+        return "Data acquired: not yet for this month"
+    try:
+        return "Data acquired " + datetime.fromisoformat(ts).strftime('%Y-%m-%d %H:%M')
+    except ValueError:
+        return "Data acquired: unknown time"
+
+
+# ---------- month helpers ----------
+
+def month_key(year, month):
+    return f"{year:04d}-{month:02d}"
+
+
+def month_has_data(assignments, year, month):
+    want = month_key(year, month)
+    return any((a.get('StartDate') or '')[:7] == want for a in clean_entries(assignments))
+
+
+def get_month_name(year, month):
+    return datetime(year, month, 1).strftime('%B %Y')
+
+
+def month_bounds(year, month):
+    first = datetime(year, month, 1)
+    last = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
+    return first, last
+# ---------- calendar transforms ----------
+
+def create_empty_month_data(year, month):
+    first, last = month_bounds(year, month)
+    out, cur = [], first
+    while cur <= last:
+        out.append({'StartDate': cur.strftime('%Y-%m-%d') + 'T00:00:00Z', 'Dem': '', 'AssignementList': []})
+        cur += timedelta(days=1)
+    return [out]
+
+
+def transform_assignments_to_calendar_data(assignments_data, year, month):
+    entries = clean_entries(assignments_data)
+    if not entries:
+        return create_empty_month_data(year, month)
+    first, last = month_bounds(year, month)
+    days = {}
+    for a in entries:
+        s = a.get('StartDate')
+        if not s:
+            continue
+        date_str = s[:10]
+        try:
+            d = datetime.strptime(date_str, '%Y-%m-%d')
+        except ValueError:
+            continue
+        if d.year == year and d.month == month:
+            if date_str not in days:
+                days[date_str] = {'StartDate': s, 'Dem': '', 'AssignementList': []}
+            days[date_str]['AssignementList'].append(a)
+    out, cur = [], first
+    while cur <= last:
+        ds = cur.strftime('%Y-%m-%d')
+        out.append(days.get(ds, {'StartDate': ds + 'T00:00:00Z', 'Dem': '', 'AssignementList': []}))
+        cur += timedelta(days=1)
+    return [out]
+
+
+def build_flight_cell(a):
+    fd = a.get('FlighAssignement')
+    if fd and fd.get('CommercialFlightNumber') != "XXX":
+        stand = '' if fd.get('DepartureStand') is None else str(fd.get('DepartureStand')).strip()
+        if stand.lower() in ('null', 'none', 'undefined', 'nan'):
+            stand = ''
+        sched_dep = fd.get('ScheduledDepartureDate') or ''
+        return {
+            'is_flight': True,
+            'flight_number': fd.get('CommercialFlightNumber', ''),
+            'origin': (fd.get('OriginAirportIATACode') or '').strip(),
+            'destination': (fd.get('FinalAirportIATACode') or '').strip(),
+            'departure_stand': stand,
+            'departure_time': sched_dep[11:16] or 'N/A',
+            'arrival_time': (fd.get('ScheduledArrivalDate') or '')[11:16] or 'N/A',
+            'time_advanced': fd.get('TimeAdvanced', False),
+            'time_delayed': fd.get('TimeDelayed', False),
+            'aircraft_registration': (a.get('AircraftRegistrationNumber') or '').strip(),
+            'operational_number': fd.get('OperationalNumber', ''),
+            'local_date': (a.get('StartDateLocal') or '')[:10],
+            'gate_key': f"{fd.get('CommercialFlightNumber', '')}_{fd.get('OperationalNumber', '')}_{sched_dep}",
+        }
+    return {
+        'is_flight': False,
+        'activity_code': (a.get('ActivityCode') or '').strip() or 'DUTY',
+        'start_time': (a.get('StartDateLocal') or '')[11:16] or 'N/A',
+        'end_time': (a.get('EndDateLocal') or '')[11:16] or 'N/A',
+    }
+
+
+def create_calendar_view_data(month_data):
+    """42 cells. None marks days outside the month; the template draws them as blank."""
+    if not month_data:
+        return []
+    first_day = None
+    for day in month_data:
+        if day and day.get('StartDate'):
+            try:
+                first_day = datetime.strptime(day['StartDate'][:10], '%Y-%m-%d').replace(day=1)
+                break
+            except ValueError:
+                continue
+    if not first_day:
+        return []
+
+    by_date = {}
+    for day in month_data:
+        if day and day.get('StartDate'):
+            by_date.setdefault(day['StartDate'][:10], []).append(day)
+
+    calendar_start = first_day - timedelta(days=first_day.weekday())
+    cells = []
+    for i in range(42):
+        cur = calendar_start + timedelta(days=i)
+        ds = cur.strftime('%Y-%m-%d')
+        assignments = []
+        for day in by_date.get(ds, []):
+            for a in clean_entries(day.get('AssignementList', [])):
+                assignments.append(build_flight_cell(a))
+        if assignments or cur.month == first_day.month:
+            cells.append({
+                'date': ds,
+                'day_number': cur.day,
+                'weekend': cur.weekday() >= 5,
+                'assignments': assignments,
+            })
+        else:
+            cells.append(None)
+    return cells
+
+
+# ---------- request queue ----------
+
+def expire_and_requeue_stale():
+    now = now_local()
+    with _pending_lock:
+        for j in PENDING.values():
+            created = datetime.fromisoformat(j["created"])
+            if j["status"] == "pending" and now - created > timedelta(minutes=PENDING_TTL_MINUTES):
+                j["status"] = "expired"
+                logger.info(f"Expired pending job {j['id']}")
+            elif j["status"] == "claimed" and j["claimed_at"]:
+                claimed = datetime.fromisoformat(j["claimed_at"])
+                if now - claimed > timedelta(minutes=CLAIM_TIMEOUT_MINUTES):
+                    j["status"] = "pending"
+                    j["claimed_at"] = None
+                    logger.info(f"Requeued stale claimed job {j['id']}")
+
+
+def find_active_job(full_id):
+    with _pending_lock:
+        for j in PENDING.values():
+            if j["crew_id"] == full_id and j["status"] in ("pending", "claimed"):
+                return dict(j)
+    return None
+
+
+def enqueue_request(full_id, month_start):
+    expire_and_requeue_stale()
+    with _pending_lock:
+        for job in PENDING.values():
+            if (job["crew_id"] == full_id and job["date"] == month_start
+                    and job["status"] in ("pending", "claimed")):
+                return dict(job)
+        for j in PENDING.values():
+            if j["crew_id"] == full_id and j["status"] == "pending":
+                j["status"] = "cancelled"
+        job = {
+            "id": uuid.uuid4().hex,
+            "crew_id": full_id,
+            "date": month_start,
+            "status": "pending",
+            "created": now_local().isoformat(),
+            "claimed_at": None,
+        }
+        PENDING[job["id"]] = job
+        logger.info(f"Queued {job['id']} FULL_ID={full_id} month={month_start}")
+        return dict(job)
+
+
+def close_request(request_id):
+    if not request_id:
+        return
+    with _pending_lock:
+        job = PENDING.get(request_id)
+        if job:
+            job["status"] = "done"
+
+
+# ---------- Mac heartbeat ----------
 
 def mac_is_ready():
     with _mac_lock:
@@ -238,13 +420,10 @@ def mac_is_ready():
             last = datetime.fromisoformat(MAC_STATE["last_seen"])
         except ValueError:
             return False
-        return (utc_minus_5() - last).total_seconds() < MAC_HEARTBEAT_TTL_SECONDS
+        return (now_local() - last).total_seconds() < MAC_HEARTBEAT_TTL_SECONDS
 
 
-def mac_snapshot():
-    with _mac_lock:
-        return dict(MAC_STATE)
-
+# ---------- crew names and input ----------
 
 def load_crew_names():
     try:
@@ -260,135 +439,8 @@ def load_crew_names():
         logger.error(f"Error loading names: {e}")
     return []
 
+
 crew_names = load_crew_names()
-
-
-def load_scheduled_roster():
-    return SCHEDULE_STATE["scheduled"] or []
-
-
-def create_empty_month_data(year, month):
-    first_day = datetime(year, month, 1)
-    last_day = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
-    month_data = []
-    current_date = first_day
-    while current_date <= last_day:
-        date_str = current_date.strftime('%Y-%m-%d')
-        month_data.append({'StartDate': date_str + 'T00:00:00Z', 'Dem': '', 'AssignementList': []})
-        current_date += timedelta(days=1)
-    return [month_data]
-
-
-def transform_assignments_to_calendar_data(assignments_data, year, month):
-    if not assignments_data or not isinstance(assignments_data, list):
-        return create_empty_month_data(year, month)
-
-    first_day = datetime(year, month, 1)
-    last_day = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
-
-    days_dict = {}
-    for assignment in clean_entries(assignments_data):
-        if assignment.get('StartDate'):
-            try:
-                date_str = assignment['StartDate'][:10]
-                date_obj = datetime.strptime(date_str, '%Y-%m-%d')
-                if date_obj.year == year and date_obj.month == month:
-                    if date_str not in days_dict:
-                        days_dict[date_str] = {'StartDate': assignment['StartDate'], 'Dem': '', 'AssignementList': []}
-                    days_dict[date_str]['AssignementList'].append(assignment)
-            except (ValueError, KeyError, TypeError):
-                continue
-
-    month_data = []
-    current_date = first_day
-    while current_date <= last_day:
-        date_str = current_date.strftime('%Y-%m-%d')
-        month_data.append(days_dict.get(date_str, {
-            'StartDate': date_str + 'T00:00:00Z', 'Dem': '', 'AssignementList': []
-        }))
-        current_date += timedelta(days=1)
-    return [month_data]
-
-
-def create_calendar_view_data(month_data):
-    if not month_data or not isinstance(month_data, list):
-        return []
-
-    first_day = None
-    for day in month_data:
-        if day and day.get('StartDate'):
-            try:
-                first_day = datetime.strptime(day['StartDate'][:10], '%Y-%m-%d').replace(day=1)
-                break
-            except (ValueError, KeyError):
-                continue
-    if not first_day:
-        return []
-
-    calendar_start = first_day - timedelta(days=first_day.weekday())
-    calendar_days = []
-
-    for i in range(42):
-        current_date = calendar_start + timedelta(days=i)
-        date_str = current_date.strftime('%Y-%m-%d')
-        calendar_day = None
-
-        for day_data in month_data:
-            if day_data and (day_data.get('StartDate') or '').startswith(date_str):
-                assignments = []
-                for assignment in clean_entries(day_data.get('AssignementList', [])):
-                    flight_data = assignment.get('FlighAssignement')
-                    if flight_data and flight_data.get('CommercialFlightNumber') != "XXX":
-                        raw_stand = flight_data.get('DepartureStand')
-                        stand = '' if raw_stand is None else str(raw_stand).strip()
-                        if stand.lower() in ('null', 'none', 'undefined', 'nan'):
-                            stand = ''
-
-                        assignments.append({
-                            'is_flight': True,
-                            'flight_number': flight_data.get('CommercialFlightNumber', ''),
-                            'origin': (flight_data.get('OriginAirportIATACode') or '').strip(),
-                            'destination': (flight_data.get('FinalAirportIATACode') or '').strip(),
-                            'departure_stand': stand,
-                            'departure_time': (flight_data.get('ScheduledDepartureDate') or '')[11:16] or 'N/A',
-                            'arrival_time': (flight_data.get('ScheduledArrivalDate') or '')[11:16] or 'N/A',
-                            'time_advanced': flight_data.get('TimeAdvanced', False),
-                            'time_delayed': flight_data.get('TimeDelayed', False),
-                            'aircraft_registration': (assignment.get('AircraftRegistrationNumber') or '').strip(),
-                            'operational_number': flight_data.get('OperationalNumber', ''),
-                            'local_date': (assignment.get('StartDateLocal') or '')[:10],
-                            'gate_key': f"{flight_data.get('CommercialFlightNumber', '')}_{flight_data.get('OperationalNumber', '')}_{flight_data.get('ScheduledDepartureDate', '')}"
-                        })
-                    else:
-                        assignments.append({
-                            'is_flight': False,
-                            'activity_code': (assignment.get('ActivityCode') or '').strip() or 'DUTY',
-                            'start_time': (assignment.get('StartDateLocal') or '')[11:16] or 'N/A',
-                            'end_time': (assignment.get('EndDateLocal') or '')[11:16] or 'N/A'
-                        })
-
-                calendar_day = {
-                    'date': date_str,
-                    'day_number': current_date.day,
-                    'weekend': current_date.weekday() >= 5,
-                    'assignments': assignments
-                }
-                break
-
-        if not calendar_day and current_date.month == first_day.month:
-            calendar_day = {
-                'date': date_str,
-                'day_number': current_date.day,
-                'weekend': current_date.weekday() >= 5,
-                'assignments': []
-            }
-        calendar_days.append(calendar_day)
-
-    return calendar_days
-
-
-def get_month_name(year, month):
-    return datetime(year, month, 1).strftime('%B %Y')
 
 
 def read_json_input(file_field, text_field):
@@ -406,110 +458,67 @@ def read_json_input(file_field, text_field):
         return None, "Not valid JSON. Paste only the JSON part."
 
 
-def merge_actual(existing, incoming, start, end):
-    kept = [a for a in clean_entries(existing) if not (start <= (a.get('StartDate') or '')[:10] <= end)]
-    merged = kept + incoming
-    merged.sort(key=lambda a: a.get('StartDate') or '')
-    return merged
+# ---------- paired upload ----------
+
+def validate_pair(body):
+    """Checks both halves of a bookmarklet feed. Returns (errors, own, target)."""
+    errors = []
+    own = body.get('own') or {}
+    target = body.get('target') or {}
+
+    own_cedula = str(own.get('crew_id') or '').strip()
+    own_unique = str(own.get('unique_id') or '').strip()
+    if own_cedula != get_own_full_id():
+        errors.append(f"own.crew_id must be your cedula {get_own_full_id()}, got '{own_cedula}'")
+    if own_unique != OWN_UNIQUE_ID:
+        errors.append(f"own.unique_id must be {OWN_UNIQUE_ID}, got '{own_unique}'")
+    if not isinstance(own.get('data'), list) or not own.get('data'):
+        errors.append("own.data is empty")
+
+    t_cedula = str(target.get('crew_id') or '').strip()
+    t_unique = str(target.get('unique_id') or '').strip()
+    if not valid_id(t_cedula):
+        errors.append(f"target.crew_id is not a valid cedula: '{t_cedula}'")
+    elif t_cedula == get_own_full_id():
+        errors.append("target.crew_id equals your own cedula")
+    if not valid_id(t_unique):
+        errors.append(f"target.unique_id is not valid: '{t_unique}'")
+    elif t_unique == OWN_UNIQUE_ID:
+        errors.append("target.unique_id equals your own unique ID")
+    if not isinstance(target.get('data'), list) or not target.get('data'):
+        errors.append("target.data is empty")
+
+    return errors, own, target
 
 
-def save_actual_window(full_id, data, start, end):
-    if start > end:
-        raise ValueError("start is after end")
-    incoming = [a for a in clean_entries(data) if start <= (a.get('StartDate') or '')[:10] <= end]
-    path = colleague_path(full_id)
-    with _file_lock:
-        existing = []
-        if os.path.exists(path):
-            existing = read_roster_file(path)
-            if existing is None:
-                raise RuntimeError(f"Saved roster for {full_id} is unreadable. Fix or delete {path}.")
-        merged = merge_actual(existing, incoming, start, end)
-        write_roster_file(path, merged)
-    logger.info(f"Saved {len(incoming)} records in {start}..{end} for {full_id}; total {len(merged)}")
-    return {'window': [start, end], 'saved_in_window': len(incoming), 'total': len(merged)}
-
-
-# ---- Request queue ----
-
-def month_has_data(assignments, year, month):
-    if not assignments:
-        return False
-    want = f"{year:04d}-{month:02d}"
-    for a in clean_entries(assignments):
-        if (a.get('StartDate') or '')[:7] == want:
-            return True
-    return False
-
-
-def should_request(full_id, assignments, year, month, now):
-    month_start = f"{year:04d}-{month:02d}-01"
-    current_month_start = now.strftime('%Y-%m-01')
-    if month_start >= current_month_start:
-        return True
-    if fetched_recently(full_id, month_start):
-        return False
-    if month_has_data(assignments, year, month):
-        return False
-    return True
-
-
-def enqueue_request(full_id, month_start):
-    now_iso = utc_minus_5().isoformat()
-    cutoff = (utc_minus_5() - timedelta(minutes=PENDING_TTL_MINUTES)).isoformat()
-    with _pending_lock:
-        for j in list(PENDING.values()):
-            if j["status"] == "pending" and j["created"] < cutoff:
-                j["status"] = "expired"
-                logger.info(f"Expired pending job {j['id']} for {j['crew_id']} {j['date']}")
-
-        for job in PENDING.values():
-            if (job["crew_id"] == full_id
-                    and job["date"] == month_start
-                    and job["status"] in ("pending", "claimed")):
-                return job
-
-        for j in PENDING.values():
-            if (j["crew_id"] == full_id
-                    and j["date"] != month_start
-                    and j["status"] == "pending"):
-                j["status"] = "cancelled"
-                logger.info(f"Cancelled pending {j['id']} for {j['crew_id']} {j['date']} (superseded by {month_start})")
-
-        job = {
-            "id": uuid.uuid4().hex,
-            "crew_id": full_id,
-            "date": month_start,
-            "status": "pending",
-            "created": now_iso,
-            "claimed_at": None,
-        }
-        PENDING[job["id"]] = job
-        logger.info(f"Queued request {job['id']} FULL_ID={full_id} month={month_start}")
-        return job
-
-
-def find_active_job(full_id):
-    with _pending_lock:
-        for j in PENDING.values():
-            if j["crew_id"] == full_id and j["status"] in ("pending", "claimed"):
-                return j
-    return None
-
-
-def close_request(request_id):
-    if not request_id:
-        return
-    with _pending_lock:
-        job = PENDING.get(request_id)
-        if job:
-            job["status"] = "done"
+def save_pair(own, target):
+    """Plans both rosters first. Writes only if both plans succeed."""
+    own_plan = plan_roster_window(own['crew_id'], own['data'])
+    target_plan = plan_roster_window(target['crew_id'], target['data'])
+    commit_roster_plans([own_plan, target_plan])
+    remember_ids(own['crew_id'], own['unique_id'])
+    remember_ids(target['crew_id'], target['unique_id'])
+    for plan, data in ((own_plan, own['data']), (target_plan, target['data'])):
+        months = {(a.get('StartDate') or '')[:7] for a in clean_entries(data) if a.get('StartDate')}
+        for mk in months:
+            record_fetch(plan['full_id'], mk)
+    return own_plan, target_plan
 
 
 # ========== ROUTES ==========
 
 @app.route('/')
 def index():
+    return redirect(url_for('calendar_view'))
+
+
+@app.route('/set_own', methods=['POST', 'GET'])
+def set_own():
+    cedula = (request.values.get('cedula') or '').strip()
+    if not valid_id(cedula):
+        return "Invalid cedula", 400
+    set_own_full_id(cedula)
+    logger.info(f"Own cedula set to {cedula}")
     return redirect(url_for('calendar_view'))
 
 
@@ -520,13 +529,14 @@ def mac_heartbeat():
         MAC_STATE["ready"] = bool(body.get("ready"))
         MAC_STATE["url"] = str(body.get("url") or "")
         MAC_STATE["note"] = str(body.get("note") or "")
-        MAC_STATE["last_seen"] = utc_minus_5().isoformat()
+        MAC_STATE["last_seen"] = now_local().isoformat()
     return jsonify({"success": True})
 
 
 @app.route('/mac/status')
 def mac_status():
-    snap = mac_snapshot()
+    with _mac_lock:
+        snap = dict(MAC_STATE)
     snap["is_fresh"] = mac_is_ready()
     return jsonify({"success": True, **snap})
 
@@ -536,64 +546,66 @@ def upload():
     if request.method == 'GET':
         return render_template('upload.html')
 
-    request_id = None
-    unique_id = None
+    # Bookmarklet paired feed: {"own": {...}, "target": {...}, "request_id": optional}
     if request.is_json:
-        req_data = request.get_json(silent=True)
-        if not isinstance(req_data, dict):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
             return jsonify({"success": False, "error": "Invalid JSON payload"}), 400
-            
-        data = req_data.get('data')
-        full_id = req_data.get('crew_id') # This is the FULL ID (e.g. 1032385184)
-        if not full_id:
-            return jsonify({"success": False, "error": "Missing crew_id"}), 400
-        full_id = str(full_id)
-        
-        unique_id = req_data.get('unique_id') # This is the UNIQUE ID (e.g. 32385184)
-        request_id = req_data.get('request_id')
+
+        if 'own' in body and 'target' in body:
+            errors, own, target = validate_pair(body)
+            if errors:
+                logger.error(f"Pair rejected: {errors}")
+                return jsonify({"success": False, "error": "Pair rejected", "details": errors}), 400
+            try:
+                own_plan, target_plan = save_pair(own, target)
+            except (ValueError, RuntimeError) as e:
+                logger.error(f"Pair save failed: {e}")
+                return jsonify({"success": False, "error": str(e)}), 500
+            close_request(body.get('request_id'))
+            return jsonify({
+                "success": True,
+                "saved": {
+                    own_plan['full_id']: len(own_plan['merged']),
+                    target_plan['full_id']: len(target_plan['merged']),
+                },
+            })
+
+        # Single-roster JSON (older bookmarklet or Mac poller)
+        full_id = str(body.get('crew_id') or '').strip()
+        unique_id = str(body.get('unique_id') or '').strip()
+        data = body.get('data')
         error = None
     else:
         data, error = read_json_input('capture', 'pasted')
         full_id = (request.form.get('crew_id') or '').strip()
-        if not full_id:
-            return "Missing crew ID", 400
+        unique_id = (request.form.get('unique_id') or '').strip()
 
     if error:
         logger.error(f"Error reading input: {error}")
         return error, 400
-    if not valid_crew_id(full_id):
-        return "Invalid crew ID", 400
+    if not valid_id(full_id):
+        return "Invalid cedula (crew_id)", 400
     if not isinstance(data, list):
         return "Expected the assignments list from GetAssignementsByUser", 400
 
-    remember_ids(full_id, unique_id)
+    try:
+        remember_ids(full_id, unique_id)
+        result = save_roster_window(full_id, data)
+        dates = [(a.get('StartDate') or '')[:10] for a in clean_entries(data) if a.get('StartDate')]
+        for mk in {d[:7] for d in dates}:
+            record_fetch(full_id, mk)
+        logger.info(f"Upload saved for {full_id}: {result}")
+    except (ValueError, RuntimeError) as e:
+        logger.error(f"Upload failed for {full_id}: {e}")
+        if request.is_json:
+            return jsonify({"success": False, "error": str(e)}), 500
+        return str(e), 500
 
-    SCHEDULE_STATE["assignments"] = data
-    SCHEDULE_STATE["crew_id"] = full_id
-
-    dates = [(a.get('StartDate') or '')[:10] for a in clean_entries(data) if a.get('StartDate')]
-    if dates:
-        try:
-            result = save_actual_window(full_id, data, min(dates), max(dates))
-            logger.info(f"Upload saved for FULL_ID {full_id}: {result}")
-            
-            current_month_start = utc_minus_5().strftime('%Y-%m-01')
-            for ym in {(d[:7] + "-01") for d in dates}:
-                if ym < current_month_start:
-                    record_fetch(full_id, ym)
-                else:
-                    logger.info(f"Ignoring cache record for {ym} (present/future)")
-                    
-        except (ValueError, RuntimeError) as e:
-            logger.error(f"Upload failed for FULL_ID {full_id}: {e}")
-            if request.is_json:
-                return jsonify({"success": False, "error": str(e)}), 500
-            return str(e), 500
-
-    close_request(request_id)
+    close_request(request.get_json(silent=True).get('request_id') if request.is_json else None)
 
     if request.is_json:
-        return jsonify({"success": True, "message": f"Saved {len(data)} assignments for {full_id}"})
+        return jsonify({"success": True, "message": f"Saved {result['total']} assignments for {full_id}"})
     return redirect(url_for('calendar_view'))
 
 
@@ -611,18 +623,21 @@ def upload_scheduled():
 
 @app.route('/requests/pending')
 def requests_pending():
+    expire_and_requeue_stale()
     with _pending_lock:
-        pending = sorted(
-            (j for j in PENDING.values() if j["status"] == "pending"),
-            key=lambda j: j["created"],
-        )
+        pending = sorted((j for j in PENDING.values() if j["status"] == "pending"),
+                         key=lambda j: j["created"])
         if not pending:
             return jsonify({"request": None})
         job = pending[0]
         job["status"] = "claimed"
-        job["claimed_at"] = utc_minus_5().isoformat()
+        job["claimed_at"] = now_local().isoformat()
+        unique_id = read_id_map().get(job["crew_id"], "")
         return jsonify({"request": {
-            "id": job["id"], "crew_id": job["crew_id"], "date": job["date"]
+            "id": job["id"],
+            "crew_id": job["crew_id"],
+            "unique_id": unique_id,
+            "date": job["date"],
         }})
 
 
@@ -632,9 +647,9 @@ def request_status(req_id):
         job = PENDING.get(req_id)
         if not job:
             return jsonify({"success": False, "error": "unknown"}), 404
-        now = utc_minus_5()
-        created = datetime.fromisoformat(job["created"]) if job.get("created") else now
-        claimed = datetime.fromisoformat(job["claimed_at"]) if job.get("claimed_at") else None
+        now = now_local()
+        created = datetime.fromisoformat(job["created"])
+        claimed = datetime.fromisoformat(job["claimed_at"]) if job["claimed_at"] else None
         return jsonify({
             "success": True,
             "status": job["status"],
@@ -648,6 +663,7 @@ def requests_complete(req_id):
     with _pending_lock:
         job = PENDING.get(req_id)
         if not job:
+            logger.warning(f"Complete for unknown request {req_id}")
             return jsonify({"success": False, "error": "unknown request"}), 404
         body = request.get_json(silent=True) or {}
         job["status"] = "error" if body.get("error") else "done"
@@ -659,6 +675,7 @@ def requests_requeue(req_id):
     with _pending_lock:
         job = PENDING.get(req_id)
         if not job:
+            logger.warning(f"Requeue for unknown request {req_id}")
             return jsonify({"success": False, "error": "unknown request"}), 404
         job["status"] = "pending"
         job["claimed_at"] = None
@@ -667,25 +684,18 @@ def requests_requeue(req_id):
 
 @app.route('/refresh')
 def refresh_month():
-    now = utc_minus_5()
+    now = now_local()
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
     crew = request.args.get('crew')
-
-    if crew is not None:
-        if not valid_crew_id(crew):
-            return "Invalid crew ID", 400
-        full_id = crew
-    else:
-        full_id = SCHEDULE_STATE["crew_id"]
-        if not full_id:
-            return "No default crew ID set", 400
+    full_id = crew if crew is not None else get_own_full_id()
+    if not valid_id(full_id):
+        return "Invalid crew ID", 400
 
     if mac_is_ready():
-        job = enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
-        logger.info(f"Force-refresh {job['id']} FULL_ID={full_id} {year}-{month:02d}")
+        enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
     else:
-        logger.info(f"Force-refresh skipped for {full_id} {year}-{month:02d} — Mac not ready")
+        logger.info(f"Force-refresh skipped for {full_id}: Mac not ready")
 
     args = {'year': year, 'month': month}
     if crew is not None:
@@ -695,48 +705,41 @@ def refresh_month():
 
 @app.route('/calendar')
 def calendar_view():
-    now = utc_minus_5()
+    now = now_local()
     year = request.args.get('year', type=int, default=now.year)
     month = request.args.get('month', type=int, default=now.month)
+    own_id = get_own_full_id()
 
     crew = request.args.get('crew')
     if crew is not None:
-        if not valid_crew_id(crew):
+        if not valid_id(crew):
             return "Invalid crew ID", 400
-        saved = read_roster_with_fallback(crew)
+        saved = read_roster(crew)
         if saved is None:
-            return f"No readable saved roster for {crew}", 404
-        assignments = clean_entries(saved)
-        banner = f"Displaying saved roster for {crew}"
+            return f"No saved roster for {crew}", 404
         view = 'colleague'
+        assignments = clean_entries(saved)
+        active_id = crew
+        banner = f"Displaying saved roster for {crew}"
     else:
-        assignments = None
-        banner = None
-        view = None
-
-    actual_data = load_actual()
-    has_actual = actual_data is not None
-    has_scheduled = SCHEDULE_STATE["scheduled"] is not None
-
-    if view != 'colleague':
         view = request.args.get('view')
+        own_roster = load_own_roster()
+        has_actual = own_roster is not None
         if view not in ('actual', 'scheduled'):
             view = 'actual' if has_actual else 'scheduled'
         if view == 'actual' and not has_actual:
             view = 'scheduled'
-
-    if view == 'colleague':
-        pass
-    elif view == 'actual':
-        assignments = actual_data
-        banner = "Displaying actual roster"
-    else:
-        assignments = load_scheduled_roster()
-        banner = ("Displaying scheduled roster" if has_scheduled
-                  else "Displaying scheduled, no scheduled roster loaded")
+        active_id = own_id
+        if view == 'actual':
+            assignments = clean_entries(own_roster)
+            banner = "Displaying actual roster"
+        else:
+            assignments = clean_entries(SCHEDULE_STATE["scheduled"])
+            banner = ("Displaying scheduled roster" if SCHEDULE_STATE["scheduled"] is not None
+                      else "Displaying scheduled, no scheduled roster loaded")
 
     toggle_url = toggle_label = None
-    if has_actual and view != 'colleague':
+    if view != 'colleague' and load_own_roster() is not None:
         target = 'scheduled' if view == 'actual' else 'actual'
         args = request.args.to_dict()
         args['view'] = target
@@ -745,70 +748,54 @@ def calendar_view():
 
     schedule_data = transform_assignments_to_calendar_data(assignments, year, month)
     month_calendars = [create_calendar_view_data(schedule_data[0])]
+    total_assignments = sum(len(d.get('AssignementList', [])) for d in schedule_data[0])
 
-    total_days = len(schedule_data[0])
-    total_assignments = sum(len(day.get('AssignementList', [])) for day in schedule_data[0])
-
-    actual_minutes = 0
-    scheduled_minutes = 0
-    for day in schedule_data[0]:
-        for assignment in clean_entries(day.get('AssignementList', [])):
-            fd = assignment.get('FlighAssignement') or {}
+    actual_minutes = scheduled_minutes = 0
+    for d in schedule_data[0]:
+        for a in clean_entries(d.get('AssignementList', [])):
+            fd = a.get('FlighAssignement') or {}
             if fd and fd.get('CommercialFlightNumber') != "XXX":
                 actual_minutes += fd.get('Duration') or 0
                 scheduled_minutes += fd.get('ScheduledDuration') or 0
 
-    # ---- Fetch banner ----
-    data_in_month = month_has_data(assignments, year, month)
-    req_full_id = crew if view == 'colleague' else (SCHEDULE_STATE["crew_id"] or "")
+    mk = month_key(year, month)
+    acquired_text = format_acquired(active_id, mk) if view != 'scheduled' else ""
+
     month_start = f"{year:04d}-{month:02d}-01"
-
+    current_month_start = now.strftime('%Y-%m-01')
+    data_in_month = month_has_data(assignments, year, month)
     mac_ready = mac_is_ready()
-    active_job = find_active_job(req_full_id) if req_full_id else None
-
-    pending_request_id = None
-    pending_status = None
-    pending_age = None
+    active_job = find_active_job(active_id)
     fetch_banner = None
     fetch_is_live = False
-    mac_not_ready = False
+    pending_request_id = ""
 
     if not mac_ready:
-        mac_not_ready = True
-        fetch_banner = "MAC NOT READY — open the Mac poller and log in"
+        fetch_banner = "MAC NOT READY, open the Mac poller and log in"
     elif active_job and active_job["date"] == month_start:
         pending_request_id = active_job["id"]
-        pending_status = active_job["status"]
-        pending_age = int((now - datetime.fromisoformat(active_job["created"])).total_seconds())
         fetch_is_live = True
-        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
-                        if data_in_month else
-                        f"Fetching {get_month_name(year, month)} from the Mac…")
-    elif req_full_id and should_request(req_full_id, assignments, year, month, now):
-        job = enqueue_request(req_full_id, month_start)
+        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…" if data_in_month
+                        else f"Fetching {get_month_name(year, month)} from the Mac…")
+    elif month_start >= current_month_start or (
+            not fetched_recently(active_id, mk) and not data_in_month):
+        job = enqueue_request(active_id, month_start)
         pending_request_id = job["id"]
-        pending_status = job["status"]
-        pending_age = 0
         fetch_is_live = True
-        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…"
-                        if data_in_month else
-                        f"Fetching {get_month_name(year, month)} from the Mac…")
-    elif active_job:
-        fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)} (Mac busy with another month)"
+        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…" if data_in_month
+                        else f"Fetching {get_month_name(year, month)} from the Mac…")
     else:
-        fetch_banner = f"Showing saved (cached) data for {get_month_name(year, month)}"
+        fetch_banner = f"Showing saved data for {get_month_name(year, month)}"
 
     html = render_template('calendar_view.html',
         schedule_data=schedule_data,
-        last_fetch=None,
-        total_days=total_days,
         total_assignments=total_assignments,
         refresh_message=banner,
-        current_crew_id=SCHEDULE_STATE["crew_id"] or "",
+        current_crew_id=active_id,
+        own_crew_id=own_id,
         month_names=[get_month_name(year, month)],
         month_calendars=month_calendars,
         current_date=now.strftime('%Y-%m-%d'),
-        current_month_index=0,
         current_calendar_year=year,
         current_calendar_month=month,
         total_actual_hours=actual_minutes // 60,
@@ -819,14 +806,12 @@ def calendar_view():
         lazy_gate_flights=[],
         toggle_url=toggle_url,
         toggle_label=toggle_label,
+        acquired_text=acquired_text,
         fetch_banner=fetch_banner,
         fetch_is_live=fetch_is_live,
-        mac_not_ready=mac_not_ready,
-        pending_request_id=pending_request_id or "",
-        pending_status=pending_status or "",
-        pending_age=pending_age or 0,
+        mac_not_ready=not mac_ready,
+        pending_request_id=pending_request_id,
     )
-    
     response = make_response(html)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     response.headers['Pragma'] = 'no-cache'
@@ -834,34 +819,11 @@ def calendar_view():
     return response
 
 
-@app.route('/colleague/<crew_id>/actual', methods=['POST'])
-def save_colleague_actual(crew_id):
-    if not valid_crew_id(crew_id):
-        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
-    start = request.args.get('start', '')
-    end = request.args.get('end', '')
-    try:
-        datetime.strptime(start, '%Y-%m-%d')
-        datetime.strptime(end, '%Y-%m-%d')
-    except ValueError:
-        return jsonify({'success': False, 'error': 'start and end must be YYYY-MM-DD'}), 400
-    if start > end:
-        return jsonify({'success': False, 'error': 'start is after end'}), 400
-    data = request.get_json(silent=True)
-    if not isinstance(data, list):
-        return jsonify({'success': False, 'error': 'Expected the assignments list'}), 400
-    try:
-        result = save_actual_window(crew_id, data, start, end)
-    except (ValueError, RuntimeError) as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-    return jsonify({'success': True, 'crew_id': crew_id, **result})
-
-
 @app.route('/colleague/<crew_id>')
 def read_colleague(crew_id):
-    if not valid_crew_id(crew_id):
+    if not valid_id(crew_id):
         return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
-    saved = read_roster_with_fallback(crew_id)
+    saved = read_roster(crew_id)
     if saved is None:
         return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
     data = clean_entries(saved)
@@ -879,8 +841,9 @@ def read_colleague(crew_id):
 @app.route('/colleagues')
 def list_colleagues():
     ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
-                 if name.endswith('.json') and name[:-5] != 'id_map' and valid_crew_id(name[:-5]))
-    return jsonify({'crew_ids': ids})
+                 if name.endswith('.json') and name[:-5] not in RESERVED_NAMES
+                 and valid_id(name[:-5]))
+    return jsonify({'crew_ids': ids, 'own_crew_id': get_own_full_id()})
 
 
 @app.route('/paxlist')

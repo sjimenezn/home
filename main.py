@@ -545,9 +545,14 @@ def upload():
     if request.is_json:
         req_data = request.get_json(silent=True)
         if not isinstance(req_data, dict):
-            return jsonify({"success": False, "error": "Expected a JSON object"}), 400
+            return jsonify({"success": False, "error": "Invalid JSON payload"}), 400
+            
         data = req_data.get('data')
-        full_id = str(req_data.get('crew_id') or OWN_FULL_ID)
+        full_id = req_data.get('crew_id')
+        if not full_id:
+            full_id = OWN_FULL_ID
+        full_id = str(full_id)
+        
         unique_id = req_data.get('unique_id')
         request_id = req_data.get('request_id')
         error = None

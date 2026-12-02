@@ -34,14 +34,8 @@ _fetch_ts_lock = threading.Lock()
 PENDING = {}
 _pending_lock = threading.Lock()
 
-# Pending jobs older than this are expired (dead Mac).
 PENDING_TTL_MINUTES = 10
-
-# A month fetched within this window will NOT auto-re-enqueue.
-# Increase to be safer against reload loops.
 RECENT_FETCH_MINUTES = 30
-
-# How long a Mac heartbeat is considered fresh.
 MAC_HEARTBEAT_TTL_SECONDS = 30
 
 MAC_STATE = {
@@ -443,14 +437,13 @@ def month_has_data(assignments, year, month):
 
 
 def should_request(full_id, assignments, year, month, now):
-    """
-    Auto-enqueue rules:
-      - if this month was fetched recently -> never (blocks reload loop)
-      - if month already has data -> never (user can ↻ to force)
-      - if month has NO data -> yes (past or future)
-    Force-refresh is handled separately by /refresh.
-    """
     month_start = f"{year:04d}-{month:02d}-01"
+    
+    # NEW: If it's the current month or a future month, ALWAYS request it
+    current_month_start = now.strftime('%Y-%m-01')
+    if month_start >= current_month_start:
+        return True
+        
     if fetched_recently(full_id, month_start):
         return False
     if month_has_data(assignments, year, month):
@@ -579,8 +572,15 @@ def upload():
         try:
             result = save_actual_window(full_id, data, min(dates), max(dates))
             logger.info(f"Upload saved for FULL_ID {full_id}: {result}")
+            
+            # NEW: Only record fetch for past months. Present/future should always update.
+            current_month_start = utc_minus_5().strftime('%Y-%m-01')
             for ym in {(d[:7] + "-01") for d in dates}:
-                record_fetch(full_id, ym)
+                if ym < current_month_start:
+                    record_fetch(full_id, ym)
+                else:
+                    logger.info(f"Ignoring cache record for {ym} (present/future)")
+                    
         except (ValueError, RuntimeError) as e:
             logger.error(f"Upload failed for FULL_ID {full_id}: {e}")
             if request.is_json:

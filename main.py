@@ -521,7 +521,19 @@ def set_own():
     logger.info(f"Own cedula set to {cedula}")
     return redirect(url_for('calendar_view'))
 
-
+@app.route('/clear')
+def clear():
+    full_id = request.args.get('crew', '').strip()
+    if not valid_id(full_id):
+        return "Use /clear?crew=CEDULA", 400
+    with _file_lock:
+        path = roster_path(full_id)
+        if not os.path.exists(path):
+            return f"No saved roster for {full_id}", 404
+        os.remove(path)
+    logger.info(f"Cleared entire roster for {full_id}")
+    return f"Removed roster for {full_id}"
+    
 @app.route('/mac/heartbeat', methods=['POST'])
 def mac_heartbeat():
     body = request.get_json(silent=True) or {}

@@ -830,7 +830,30 @@ def calendar_view():
     response.headers['Expires'] = '0'
     return response
 
-
+@app.route('/minimal')
+def minimal_view():
+    now = now_local()
+    year = request.args.get('year', type=int, default=now.year)
+    month = request.args.get('month', type=int, default=now.month)
+    crew = request.args.get('crew', default='1019043635')
+    if not valid_id(crew):
+        return "Invalid crew ID", 400
+    saved = read_roster(crew)
+    if saved is None:
+        return f"No saved roster for {crew}", 404
+    schedule = transform_assignments_to_calendar_data(clean_entries(saved), year, month)
+    month_calendar = create_calendar_view_data(schedule[0])
+    prev_y, prev_m = (year - 1, 12) if month == 1 else (year, month - 1)
+    next_y, next_m = (year + 1, 1) if month == 12 else (year, month + 1)
+    return render_template('minimal.html',
+        month_name=get_month_name(year, month),
+        month_calendar=month_calendar,
+        current_date=now.strftime('%Y-%m-%d'),
+        lazy_gate_flights=[],
+        crew=crew,
+        prev_url=url_for('minimal_view', crew=crew, year=prev_y, month=prev_m),
+        next_url=url_for('minimal_view', crew=crew, year=next_y, month=next_m))
+        
 @app.route('/colleague/<crew_id>')
 def read_colleague(crew_id):
     if not valid_id(crew_id):

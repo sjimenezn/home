@@ -102,20 +102,59 @@ def write_json(path, data):
         raise
 
 
+def clean_entries(data):
+    if not isinstance(data, list):
+        return []
+    return [a for a in data if isinstance(a, dict)]
+
+
+def normalize_assignment(item):
+    """Return a list of flat assignment dicts. Accepts either a GetAssignementsByUser
+    item (already flat) or an AC day wrapper ({StartDate, AssignementList: [...]}).
+    For AC day wrappers, returns the inner assignments, patching the day's
+    StartDate/StartDateLocal onto any child that lacks them."""
+    if not isinstance(item, dict):
+        return []
+    inner = item.get('AssignementList')
+    if isinstance(inner, list) and inner and isinstance(inner[0], dict):
+        day_start = item.get('StartDate') or item.get('StartDateLocal') or ''
+        day_local = item.get('StartDateLocal') or day_start
+        out = []
+        for child in inner:
+            if not isinstance(child, dict):
+                continue
+            child = dict(child)
+            if not child.get('StartDate'):
+                child['StartDate'] = day_start
+            if not child.get('StartDateLocal'):
+                child['StartDateLocal'] = day_local
+            out.append(child)
+        return out
+    return [item]
+
+
+def flatten_assignments(data):
+    flat = []
+    for item in clean_entries(data):
+        flat.extend(normalize_assignment(item))
+    return flat
+
+
 def record_upload(kind, crew_id, data, extra=None):
     """Persist the most recent upload so it can be inspected later."""
     with _meta_lock:
         snapshot = read_json(LAST_UPLOAD_PATH, {}) or {}
+        flat = flatten_assignments(data)
         dates = [(a.get('StartDate') or '')[:10]
-                 for a in clean_entries(data) if a.get('StartDate')]
+                 for a in flat if a.get('StartDate')]
         snapshot[kind] = {
             "crew_id": str(crew_id or ""),
             "saved_at": now_local().isoformat(),
-            "count": len(clean_entries(data)),
+            "count": len(flat),
             "first": min(dates) if dates else None,
             "last": max(dates) if dates else None,
             "extra": extra or {},
-            "data": clean_entries(data),
+            "data": flat,
         }
         write_json(LAST_UPLOAD_PATH, snapshot)
 
@@ -153,12 +192,6 @@ def roster_path(full_id):
     return os.path.join(DATA_DIR, f"{full_id}.json")
 
 
-def clean_entries(data):
-    if not isinstance(data, list):
-        return []
-    return [a for a in data if isinstance(a, dict)]
-
-
 def read_roster(full_id):
     return read_json(roster_path(full_id), None)
 
@@ -172,7 +205,7 @@ def merge_window(existing, incoming, start, end):
 
 
 def plan_roster_window(full_id, data):
-    entries = clean_entries(data)
+    entries = flatten_assignments(data)
     dates = [(a.get('StartDate') or '')[:10] for a in entries if a.get('StartDate')]
     if not dates:
         raise ValueError(f"No dated entries for {full_id}")
@@ -274,19 +307,20 @@ def transform_assignments_to_calendar_data(assignments_data, year, month):
         return create_empty_month_data(year, month)
     first, last = month_bounds(year, month)
     days = {}
-    for a in entries:
-        s = a.get('StartDate')
-        if not s:
-            continue
-        date_str = s[:10]
-        try:
-            d = datetime.strptime(date_str, '%Y-%m-%d')
-        except ValueError:
-            continue
-        if d.year == year and d.month == month:
-            if date_str not in days:
-                days[date_str] = {'StartDate': s, 'Dem': '', 'AssignementList': []}
-            days[date_str]['AssignementList'].append(a)
+    for raw in entries:
+        for a in normalize_assignment(raw):
+            s = a.get('StartDate')
+            if not s:
+                continue
+            date_str = s[:10]
+            try:
+                d = datetime.strptime(date_str, '%Y-%m-%d')
+            except ValueError:
+                continue
+            if d.year == year and d.month == month:
+                if date_str not in days:
+                    days[date_str] = {'StartDate': s, 'Dem': '', 'AssignementList': []}
+                days[date_str]['AssignementList'].append(a)
     out, cur = [], first
     while cur <= last:
         ds = cur.strftime('%Y-%m-%d')
@@ -296,14 +330,16 @@ def transform_assignments_to_calendar_data(assignments_data, year, month):
 
 
 def build_flight_cell(a):
-    fd = a.get('FlighAssignement')
-    if fd and fd.get('CommercialFlightNumber') != "XXX":
+    fd = a.get('FlighAssignement') or {}
+    flight_number = str(fd.get('CommercialFlightNumber') or '').strip()
+
+    # Real flight: non-empty, non-"XXX" commercial number
+    if flight_number and flight_number != "XXX":
         stand = '' if fd.get('DepartureStand') is None else str(fd.get('DepartureStand')).strip()
         if stand.lower() in ('null', 'none', 'undefined', 'nan'):
             stand = ''
         sched_dep = fd.get('ScheduledDepartureDate') or ''
         sched_arr = fd.get('ScheduledArrivalDate') or ''
-        flight_number = str(fd.get('CommercialFlightNumber') or '').strip()
         flight_key = OWN_HOLDING + flight_number
         departure_date = sched_dep[:10] if sched_dep else ((a.get('StartDateLocal') or '')[:10])
         return {
@@ -322,13 +358,24 @@ def build_flight_cell(a):
             'aircraft_registration': (a.get('AircraftRegistrationNumber') or '').strip(),
             'operational_number': fd.get('OperationalNumber', ''),
             'local_date': (a.get('StartDateLocal') or '')[:10],
-            'gate_key': f"{fd.get('CommercialFlightNumber', '')}_{fd.get('OperationalNumber', '')}_{sched_dep}",
+            'gate_key': f"{flight_number}_{fd.get('OperationalNumber', '')}_{sched_dep}",
         }
+
+    # Non-flight: prefer the human-readable description, fall back to code
+    code = (a.get('ActivityCode') or '').strip()
+    desc = (a.get('ActivityDesc') or '').strip()
+    label = desc or code or 'DUTY'
+
+    sched_start = a.get('ScheduledStartDateLocal') or a.get('StartDateLocal') or ''
+    sched_end = a.get('ScheduledEndDateLocal') or a.get('EndDateLocal') or ''
+    st = sched_start[11:16] if sched_start else ''
+    et = sched_end[11:16] if sched_end else ''
+
     return {
         'is_flight': False,
-        'activity_code': (a.get('ActivityCode') or '').strip() or 'DUTY',
-        'start_time': (a.get('StartDateLocal') or '')[11:16] or 'N/A',
-        'end_time': (a.get('EndDateLocal') or '')[11:16] or 'N/A',
+        'activity_code': label,
+        'start_time': st or 'N/A',
+        'end_time': et or 'N/A',
     }
 
 
@@ -509,7 +556,7 @@ def save_pair(own, target):
     remember_ids(own['crew_id'], own['unique_id'])
     remember_ids(target['crew_id'], target['unique_id'])
     for plan, data in ((own_plan, own['data']), (target_plan, target['data'])):
-        months = {(a.get('StartDate') or '')[:7] for a in clean_entries(data) if a.get('StartDate')}
+        months = {(a.get('StartDate') or '')[:7] for a in flatten_assignments(data) if a.get('StartDate')}
         for mk in months:
             record_fetch(plan['full_id'], mk)
     return own_plan, target_plan
@@ -792,15 +839,16 @@ def upload():
                 return jsonify({"success": False, "error": "Bad assignmentsCompleteRaw.crew_id"}), 400
             if not isinstance(ac.get('data'), list):
                 return jsonify({"success": False, "error": "assignmentsCompleteRaw.data must be a list"}), 400
+            flat = flatten_assignments(ac['data'])
             with _file_lock:
                 write_json(os.path.join(DATA_DIR, f"{ac_id}_ac.json"),
                            {"unique_id": str(ac.get('unique_id') or ''),
                             "saved_at": now_local().isoformat(),
-                            "data": ac['data']})
-            logger.info(f"Stored AC summary for {ac_id}: {len(ac['data'])} items")
-            record_upload("ac_raw", ac_id, ac['data'],
+                            "data": flat})
+            logger.info(f"Stored AC summary for {ac_id}: {len(flat)} assignments")
+            record_upload("ac_raw", ac_id, flat,
                           extra={"unique_id": str(ac.get('unique_id') or '')})
-            return jsonify({"success": True, "stored": "assignmentsCompleteRaw", "count": len(ac['data'])})
+            return jsonify({"success": True, "stored": "assignmentsCompleteRaw", "count": len(flat)})
 
         if 'own' in body and 'target' in body:
             errors, own, target = validate_pair(body)
@@ -845,7 +893,7 @@ def upload():
     try:
         remember_ids(full_id, unique_id)
         result = save_roster_window(full_id, data)
-        dates = [(a.get('StartDate') or '')[:10] for a in clean_entries(data) if a.get('StartDate')]
+        dates = [(a.get('StartDate') or '')[:10] for a in flatten_assignments(data) if a.get('StartDate')]
         for mk in {d[:7] for d in dates}:
             record_fetch(full_id, mk)
         logger.info(f"Upload saved for {full_id}: {result}")
@@ -871,7 +919,7 @@ def upload_scheduled():
     if not isinstance(data, list):
         return "Expected the assignments list from GetAssignementsByUser", 400
     SCHEDULE_STATE["scheduled"] = data
-    logger.info(f"Loaded scheduled roster ({len(data)} assignments)")
+    logger.info(f"Loaded scheduled roster ({len(flatten_assignments(data))} assignments)")
     return redirect(url_for('calendar_view'))
 
 
@@ -1142,6 +1190,22 @@ def last_upload_view():
         prev_url=url_for('last_upload_view', kind=kind, year=prev_y, month=prev_m),
         next_url=url_for('last_upload_view', kind=kind, year=next_y, month=next_m),
     )
+
+
+@app.route('/last_upload/raw')
+def last_upload_raw():
+    kind = request.args.get('kind')
+    snapshot = read_json(LAST_UPLOAD_PATH, {}) or {}
+    if kind:
+        entry = snapshot.get(kind)
+        if not entry:
+            return jsonify({"success": False, "error": f"no upload recorded for kind '{kind}'"}), 404
+        return jsonify(entry)
+    summary = {
+        k: {kk: vv for kk, vv in v.items() if kk != 'data'}
+        for k, v in snapshot.items()
+    }
+    return jsonify({"success": True, "kinds": list(snapshot.keys()), "summary": summary})
 
 
 @app.route('/colleague/<crew_id>')

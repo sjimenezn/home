@@ -16,28 +16,32 @@
             margin: 0 auto; background: #000000; padding: 20px;
             min-height: 100vh;
         }
-        h1 { color: #ffc107; font-size: 2em; margin: 0 0 10px 0; text-align: center; }
-        .subtitle { color: #888; text-align: center; margin-bottom: 20px; font-size: 1.2em; }
+        h1 { color: #ffc107; font-size: 1.6em; margin: 0 0 5px 0; text-align: center; cursor: default; }
+        .subtitle { color: #888; text-align: center; margin-bottom: 20px; font-size: 1em; }
+        .info-box {
+            background: #3a3a3a; padding: 15px; border-radius: 5px; margin: 15px 0;
+            text-align: center; font-size: 1em; width: 100%;
+        }
         .waiting {
-            background: #1e1e1e; padding: 40px; border-radius: 8px; text-align: center;
+            background: #1e1e1e; padding: 40px; border-radius: 5px; text-align: center;
             border-left: 4px solid #ffc107; margin: 20px 0;
         }
-        .waiting h2 { color: #ffc107; margin: 0 0 15px 0; }
+        .waiting h2 { color: #ffc107; margin: 0 0 15px 0; font-size: 1.3em; }
         .waiting p { color: #ccc; margin: 8px 0; }
         .spinner {
-            display: inline-block; width: 24px; height: 24px;
+            display: inline-block; width: 20px; height: 20px;
             border: 3px solid #ffc107; border-top-color: transparent; border-radius: 50%;
             animation: spin 1s linear infinite; margin-right: 10px; vertical-align: middle;
         }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
         .section {
-            background: #1e1e1e; padding: 20px; border-radius: 8px; margin: 20px 0;
+            background: #1e1e1e; padding: 15px; border-radius: 5px; margin: 15px 0;
             border-left: 4px solid #ffc107;
         }
-        .section h2 { color: #ffc107; margin: 0 0 15px 0; font-size: 1.4em; }
+        .section h2 { color: #ffc107; margin: 0 0 15px 0; font-size: 1.2em; }
         .row {
-            display: flex; justify-content: space-between; padding: 10px 0;
-            border-bottom: 1px solid #333; font-size: 1.1em;
+            display: flex; justify-content: space-between; padding: 8px 0;
+            border-bottom: 1px solid #333; font-size: 1em;
         }
         .row:last-child { border-bottom: none; }
         .label { color: #888; font-weight: bold; }
@@ -46,35 +50,54 @@
         .value.warn { color: #ffc107; }
         .value.bad { color: #e57373; }
         .crew-card {
-            background: #2a2a2a; padding: 15px; border-radius: 6px; margin: 12px 0;
+            background: #2a2a2a; padding: 12px; border-radius: 5px; margin: 10px 0;
             border-left: 4px solid #4fc3f7;
         }
-        .crew-card .name { color: #ffc107; font-size: 1.3em; font-weight: bold; margin-bottom: 5px; }
-        .crew-card .position { color: #4fc3f7; font-size: 1em; margin-bottom: 8px; }
-        .crew-card .details {
-            color: #aaa; font-size: 0.95em; line-height: 1.6;
-        }
+        .crew-card .name { color: #ffc107; font-size: 1.15em; font-weight: bold; margin-bottom: 4px; }
+        .crew-card .position { color: #4fc3f7; font-size: 0.95em; margin-bottom: 6px; }
+        .crew-card .details { color: #aaa; font-size: 0.9em; line-height: 1.5; }
         .crew-card .details strong { color: #ccc; }
         .route-badge {
             display: inline-block; background: #3a3a3a; color: #ffc107;
-            padding: 6px 14px; border-radius: 5px; font-weight: bold;
-            font-size: 1.3em; margin: 5px;
+            padding: 5px 12px; border-radius: 5px; font-weight: bold;
+            font-size: 1.1em; margin: 5px;
         }
-        .arrow { color: #ffc107; font-size: 1.5em; margin: 0 10px; vertical-align: middle; }
+        .arrow { color: #ffc107; font-size: 1.2em; margin: 0 8px; vertical-align: middle; }
         .back-btn {
-            display: inline-block; background: #3a3a3a; color: #f0f0f0;
-            padding: 10px 20px; border-radius: 5px; text-decoration: none;
-            margin: 20px 0; font-weight: bold;
+            display: inline-block; background: #555; color: #f0f0f0;
+            padding: 8px 16px; border-radius: 5px; text-decoration: none;
+            margin: 10px 5px; font-weight: bold; border: none; cursor: pointer; font-size: 1em;
         }
-        .back-btn:hover { background: #4a4a4a; }
+        .back-btn:hover { background: #666; }
         .mels { background: #3a2a2a; padding: 10px; border-radius: 5px; border-left: 4px solid #e57373; margin-top: 10px; }
-        .mels .mel-item { color: #e57373; font-size: 0.95em; padding: 4px 0; }
+        .mels .mel-item { color: #e57373; font-size: 0.9em; padding: 4px 0; }
         .prev-flight { background: #2a2a3a; padding: 10px; border-radius: 5px; border-left: 4px solid #90caf9; margin-top: 10px; }
         .prev-flight .label { color: #90caf9; }
+        .header { text-align: left; margin: 0; margin-bottom: 10px; padding: 10px; width: 1080px; min-width: 1080px; max-width: 1080px; }
+        .nav-buttons { display: flex; align-items: center; width: 100%; margin: 8px 0; }
+        .nav-side { flex: 1; display: flex; justify-content: center; align-items: center; }
+        .nav-center { flex: none; text-align: center; }
+        .nav-button {
+            background: #3a3a3a; color: #f0f0f0; padding: 6px 12px; border: none;
+            border-radius: 4px; cursor: pointer; margin: 0 3px; text-decoration: none;
+            display: inline-block; font-size: 0.99em;
+        }
+        .nav-button:hover { background: #4a4a4a; }
+        .nav-button.active { background: #f0f0f0; color: #121212; }
     </style>
 </head>
 <body>
     <div class="container">
+        <div class="header">
+            <div class="nav-buttons">
+                <div class="nav-side"></div>
+                <div class="nav-center">
+                    <a href="/calendar" class="nav-button">← Calendar View</a>
+                </div>
+                <div class="nav-side"></div>
+            </div>
+        </div>
+
         <h1>✈️ Flight {{ flight_number or 'Details' }}</h1>
         {% if local_date or origin_airport %}
         <div class="subtitle">{{ local_date }}{% if origin_airport %} · {{ origin_airport }}{% endif %}</div>
@@ -86,7 +109,7 @@
                 <p>Flight: <strong>{{ flight_number or '(unknown)' }}</strong></p>
                 <p>Date: <strong>{{ local_date or '(unknown)' }}</strong></p>
                 <p>Origin: <strong>{{ origin_airport or '(unknown)' }}</strong></p>
-                <p style="margin-top: 20px; color: #888; font-size: 0.95em;">
+                <p style="margin-top: 20px; color: #888; font-size: 0.9em;">
                     Make sure the Flight Search bookmarklet is active on TripTrade.
                     This page auto-refreshes every 10 seconds.
                 </p>
@@ -97,7 +120,7 @@
             <div class="section">
                 <h2>Flight Information</h2>
                 {% if details.Flight %}
-                <div style="text-align: center; margin-bottom: 20px;">
+                <div style="text-align: center; margin-bottom: 15px;">
                     <span class="route-badge">{{ details.Flight.OriginAirportIATACode }}</span>
                     <span class="arrow">→</span>
                     <span class="route-badge">{{ details.Flight.FinalAirportIATACode }}</span>
@@ -200,8 +223,8 @@
 
         {% endif %}
 
-        <div style="text-align: center;">
-            <a href="javascript:window.close()" class="back-btn">✕ Close this tab</a>
+        <div class="info-box">
+            <a href="javascript:window.close()" class="back-btn">✕ Close</a>
             <a href="/calendar" class="back-btn">← Back to Calendar</a>
         </div>
     </div>

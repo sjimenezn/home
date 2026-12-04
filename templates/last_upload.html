@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Last Upload — {{ kind }}</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: Arial; margin: 10px; background: #121212; color: #f0f0f0; font-size: 15px; }
+        .container { max-width: 900px; margin: 10px auto; background: #2a2a2a; padding: 15px; border-radius: 8px; border: 1px solid #444; }
+        .nav-buttons { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 1px; background: #444; border-radius: 8px; overflow: hidden; margin: 10px 0; }
+        .nav-button { padding: 12px 5px; background: #3a3a3a; color: #f0f0f0; text-decoration: none; text-align: center; }
+        .nav-button.active { background: #f0f0f0; color: #121212; }
+        .kind-tabs { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+        .kind-tab { padding: 6px 12px; border-radius: 4px; background: #3a3a3a; color: #f0f0f0; text-decoration: none; font-size: 13px; }
+        .kind-tab.active { background: #ffc107; color: #121212; font-weight: bold; }
+        .meta { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; padding: 10px; margin: 10px 0; font-size: 13px; line-height: 1.6; }
+        .meta strong { color: #ffc107; }
+        .month-nav { display: flex; justify-content: space-between; align-items: center; margin: 15px 0 10px 0; }
+        .month-nav a { color: #90caf9; text-decoration: none; padding: 6px 12px; background: #3a3a3a; border-radius: 4px; }
+        .month-title { font-size: 1.2em; font-weight: bold; color: #ffc107; }
+        .calendar { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+        .dow { text-align: center; padding: 6px; background: #1e1e1e; font-weight: bold; font-size: 12px; color: #b8b8d0; border-radius: 4px; }
+        .cell { background: #1e1e1e; border: 1px solid #333; border-radius: 4px; min-height: 80px; padding: 4px; font-size: 11px; }
+        .cell.empty { background: transparent; border: none; }
+        .cell.today { border-color: #ffc107; }
+        .cell.weekend { background: #241e1e; }
+        .day-num { color: #b8b8d0; font-weight: bold; margin-bottom: 3px; }
+        .flight { background: #1e3a5f; border-left: 3px solid #4fc3f7; border-radius: 3px; padding: 3px; margin-bottom: 3px; }
+        .flight .num { color: #ffc107; font-weight: bold; }
+        .flight .route { color: #f0f0f0; }
+        .flight .time { color: #b8b8d0; }
+        .flight .stand { color: #81c784; }
+        .duty { background: #3a3a1e; border-left: 3px solid #ffc107; border-radius: 3px; padding: 3px; margin-bottom: 3px; }
+        .empty-msg { text-align: center; padding: 30px; color: #b8b8d0; }
+        .raw-json { background: #0d0d0d; border: 1px solid #333; border-radius: 4px; padding: 10px; margin-top: 15px; font: 11px monospace; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Last Upload</h1>
+
+        <div class="nav-buttons">
+            <a href="/" class="nav-button">📋</a>
+            <a href="/calendar" class="nav-button">📅</a>
+            <a href="/pdf" class="nav-button">📄</a>
+            <a href="/flight_details" class="nav-button">🔍</a>
+        </div>
+
+        {% if kinds %}
+        <div class="kind-tabs">
+            {% for k in kinds %}
+            <a href="{{ url_for('last_upload_view', kind=k, year=year, month=month) }}"
+               class="kind-tab {% if k == kind %}active{% endif %}">{{ k }}</a>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if entry %}
+        <div class="meta">
+            <div><strong>Kind:</strong> {{ kind }}</div>
+            <div><strong>Crew ID:</strong> {{ entry.crew_id }}</div>
+            {% if entry.extra and entry.extra.unique_id %}
+            <div><strong>Unique ID:</strong> {{ entry.extra.unique_id }}</div>
+            {% endif %}
+            <div><strong>Saved at:</strong> {{ entry.saved_at }}</div>
+            <div><strong>Records:</strong> {{ entry.count }}</div>
+            <div><strong>Range:</strong> {{ entry.first }} → {{ entry.last }}</div>
+        </div>
+
+        <div class="month-nav">
+            <a href="{{ prev_url }}">← Prev</a>
+            <span class="month-title">{{ month_name }}</span>
+            <a href="{{ next_url }}">Next →</a>
+        </div>
+
+        <div class="calendar">
+            <div class="dow">Mon</div><div class="dow">Tue</div><div class="dow">Wed</div>
+            <div class="dow">Thu</div><div class="dow">Fri</div><div class="dow">Sat</div><div class="dow">Sun</div>
+            {% for cell in month_calendar %}
+                {% if cell %}
+                <div class="cell {% if cell.weekend %}weekend{% endif %} {% if cell.date == current_date %}today{% endif %}">
+                    <div class="day-num">{{ cell.day_number }}</div>
+                    {% for a in cell.assignments %}
+                        {% if a.is_flight %}
+                        <div class="flight">
+                            <div class="num">{{ a.flight_key }}</div>
+                            <div class="route">{{ a.origin }} → {{ a.destination }}</div>
+                            <div class="time">{{ a.departure_time }} - {{ a.arrival_time }}</div>
+                            {% if a.departure_stand %}
+                            <div class="stand">Stand {{ a.departure_stand }}</div>
+                            {% endif %}
+                        </div>
+                        {% else %}
+                        <div class="duty">
+                            <div>{{ a.activity_code }}</div>
+                            <div class="time">{{ a.start_time }} - {{ a.end_time }}</div>
+                        </div>
+                        {% endif %}
+                    {% endfor %}
+                </div>
+                {% else %}
+                <div class="cell empty"></div>
+                {% endif %}
+            {% endfor %}
+        </div>
+
+        <details style="margin-top: 15px;">
+            <summary style="cursor: pointer; color: #90caf9;">Raw JSON ({{ entry.count }} records)</summary>
+            <pre class="raw-json">{{ entry.data | tojson(indent=2) }}</pre>
+        </details>
+        {% else %}
+        <div class="empty-msg">No upload recorded for kind "{{ kind }}" yet.</div>
+        {% endif %}
+    </div>
+</body>
+</html>

@@ -518,6 +518,11 @@
 
     function triggerFlightSearch(flightNumber, date, origin) {
         var cleanFlight = String(flightNumber).replace(/[^0-9]/g, '');
+        
+        // Open the details page in a new tab (it will show the loading state until data arrives)
+        window.open('/flight_details?flight_number=' + cleanFlight + '&local_date=' + date + '&origin_airport=' + origin, '_blank');
+        
+        // Send the trigger to Koyeb backend
         var url = '/trigger_flight_search?flight=' + cleanFlight + '&date=' + date + '&origin=' + origin;
         
         var banner = document.createElement('div');
@@ -559,7 +564,6 @@
                     if (stopped) return;
                     if (!j.success) { setStatus('Request not found — reloading…', 'slow'); return; }
                     if (j.status === 'done' || j.status === 'error') {
-                        // Stop polling immediately so the reload doesn't race a new tick
                         stopped = true;
                         window.location.reload();
                         return;

@@ -25,7 +25,6 @@ OWN_UNIQUE_ID = "32385184"
 OWN_HOLDING = "AV"
 PENDING_TTL_MINUTES = 10
 CLAIM_TIMEOUT_MINUTES = 5
-RECENT_FETCH_MINUTES = 30
 MAC_HEARTBEAT_TTL_SECONDS = 30
 FLIGHT_TRIGGER_TTL_SECONDS = 180
 
@@ -251,16 +250,6 @@ def record_fetch(full_id, month_key):
 def last_fetch_iso(full_id, month_key):
     m = read_json(LAST_FETCH_PATH, {}) or {}
     return (m.get(full_id) or {}).get(month_key)
-
-
-def fetched_recently(full_id, month_key, minutes=RECENT_FETCH_MINUTES):
-    ts = last_fetch_iso(full_id, month_key)
-    if not ts:
-        return False
-    try:
-        return (now_local() - datetime.fromisoformat(ts)) < timedelta(minutes=minutes)
-    except ValueError:
-        return False
 
 
 def format_acquired(full_id, month_key):
@@ -1013,10 +1002,8 @@ def refresh_month():
     if not valid_id(full_id):
         return "Invalid crew ID", 400
 
-    if mac_is_ready():
-        enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
-    else:
-        logger.info(f"Force-refresh skipped for {full_id}: Mac not ready")
+    # No Mac-readiness gate: enqueue unconditionally
+    enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
 
     args = {'year': year, 'month': month}
     if crew is not None:
@@ -1084,30 +1071,18 @@ def calendar_view():
     acquired_text = format_acquired(active_id, mk) if view != 'scheduled' else ""
 
     month_start = f"{year:04d}-{month:02d}-01"
-    current_month_start = now.strftime('%Y-%m-01')
-    data_in_month = month_has_data(assignments, year, month)
-    mac_ready = mac_is_ready()
-    active_job = find_active_job(active_id)
-    fetch_banner = None
-    fetch_is_live = False
-    pending_request_id = ""
 
-    if not mac_ready:
-        fetch_banner = "MAC NOT READY, open the Mac poller and log in"
-    elif active_job and active_job["date"] == month_start:
+    # No freshness gate: always try to enqueue a refresh for this month
+    active_job = find_active_job(active_id)
+    if active_job and active_job["date"] == month_start:
         pending_request_id = active_job["id"]
         fetch_is_live = True
-        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…" if data_in_month
-                        else f"Fetching {get_month_name(year, month)} from the Mac…")
-    elif month_start >= current_month_start or (
-            not fetched_recently(active_id, mk) and not data_in_month):
+        fetch_banner = f"Refreshing {get_month_name(year, month)} from the Mac…"
+    else:
         job = enqueue_request(active_id, month_start)
         pending_request_id = job["id"]
         fetch_is_live = True
-        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…" if data_in_month
-                        else f"Fetching {get_month_name(year, month)} from the Mac…")
-    else:
-        fetch_banner = f"Showing saved data for {get_month_name(year, month)}"
+        fetch_banner = f"Fetching {get_month_name(year, month)} from the Mac…"
 
     trigger_bookmarklet = request.args.get('trigger_bookmarklet') == '1'
 
@@ -1133,7 +1108,7 @@ def calendar_view():
         acquired_text=acquired_text,
         fetch_banner=fetch_banner,
         fetch_is_live=fetch_is_live,
-        mac_not_ready=not mac_ready,
+        mac_not_ready=False,
         pending_request_id=pending_request_id,
         trigger_bookmarklet=trigger_bookmarklet
     )

@@ -128,7 +128,6 @@
         let pollInterval = null;
         let dataLoaded = false;
 
-        // Set today's date if the box is empty (when the page loads fresh)
         if (!initialDate) {
             const today = new Date();
             const yyyy = today.getFullYear();
@@ -137,44 +136,29 @@
             document.getElementById('departure_date').value = `${yyyy}-${mm}-${dd}`;
         }
 
-        // Intercept the manual search form submission
         document.getElementById('flightSearchForm').addEventListener('submit', function(e) {
             e.preventDefault();
-            
             const searchBtn = document.getElementById('searchBtn');
             const flight = document.getElementById('flight_number').value.trim();
             const date = document.getElementById('departure_date').value;
             const origin = document.getElementById('origin_airport').value.trim().toUpperCase();
-            
             if (!flight || !date || !origin) return;
             
             searchBtn.disabled = true;
             searchBtn.textContent = 'Searching...';
             
-            // Send the search request to the server so the bookmarklet picks it up
             fetch('/trigger_manual_search', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    flight_number: flight,
-                    departure_date: date,
-                    origin: origin
-                })
+                body: JSON.stringify({ flight_number: flight, departure_date: date, origin: origin })
             }).then(() => {
-                // Show the loading overlay and start polling
                 dataLoaded = false;
                 document.getElementById('loading').classList.remove('hidden');
                 document.getElementById('resultsSection').classList.add('hidden');
                 document.getElementById('errorMessage').classList.add('hidden');
-                
                 if (pollInterval) clearInterval(pollInterval);
                 pollInterval = setInterval(checkForData, 3000);
-                
-                // Reset the button text after 5 seconds
-                setTimeout(() => {
-                    searchBtn.disabled = false;
-                    searchBtn.textContent = 'Search';
-                }, 5000);
+                setTimeout(() => { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }, 5000);
             }).catch(err => {
                 alert("Error triggering search: " + err);
                 searchBtn.disabled = false;
@@ -182,7 +166,6 @@
             });
         });
 
-        // If data is already on the page from Python, parse it immediately
         {% if details and members %}
             const preloadedDetails = {{ details|tojson|safe }};
             const preloadedMembers = {{ members|tojson|safe }};
@@ -192,7 +175,6 @@
             displayCrewMembers(preloadedMembers);
             document.getElementById('resultsSection').classList.remove('hidden');
         {% else %}
-            // Otherwise, poll the backend every 3 seconds to check if the bookmarklet uploaded it
             if (initialFlight) {
                 document.getElementById('loading').classList.remove('hidden');
                 pollInterval = setInterval(checkForData, 3000);
@@ -217,15 +199,17 @@
         }
 
         function clearFlightNumber() { 
-            const el = document.getElementById('flight_number');
-            el.value = ''; 
-            el.focus();
+            const el = document.getElementById('flight_number'); el.value = ''; el.focus();
+        }
+        function clearOriginAirport() { 
+            const el = document.getElementById('origin_airport'); el.value = ''; el.focus();
         }
 
-        function clearOriginAirport() { 
-            const el = document.getElementById('origin_airport');
-            el.value = ''; 
-            el.focus();
+        function triggerPreviousFlight(number, date, origin) {
+            document.getElementById('flight_number').value = number;
+            document.getElementById('departure_date').value = date;
+            document.getElementById('origin_airport').value = origin;
+            document.getElementById('flightSearchForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         }
 
         function displayFlightDetails(flight) {
@@ -235,8 +219,9 @@
                 return;
             }
 
-            // Map data structures exactly as the old app did
             const fd = flight.FlighAssignement || flight.Flight || {};
+            const prev = flight.PreviousFlight || null;
+
             const statusClass = flight.FlightStatusCode === 'ARR' ? 'status-arrived' : 
                               flight.TimeDelayed ? 'status-delayed' : 'status-scheduled';
             
@@ -255,7 +240,6 @@
             const invalidTail = !rawTail || ['null', 'none', 'undefined', 'nan', '-'].includes(rawTail.toLowerCase());
             const tailNumberHtml = invalidTail ? '-' : `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
             
-            // Old app: the schedule uses ScheduleDepartureDateLOCAL etc.
             const scheduledDeparture = fd.ScheduleDepartureDateLOCAL || '';
             const actualDeparture = fd.DepartureDateLOCAL || '';
             const scheduledArrival = fd.ScheduleArrivalDateLOCAL || '';
@@ -284,6 +268,26 @@
             const delayCountTxt = hasDelayInfo && flight.Delays.length > 1 ? ` (${flight.Delays.length})` : '';
             const delayTotalTxt = totalDelayMinutes > 0 ? ` • ${totalDelayMinutes} min` : '';
             
+            let prevFlightHtml = '';
+            if (prev) {
+                const prevAirline = prev.Airline || 'AV';
+                const prevNumber = (prev.CommercialFlightNumber || '').replace(/[^0-9]/g, '');
+                const prevOrigin = prev.OriginAirportIATACode || '-';
+                const prevDestination = prev.FinalAirportIATACode || '-';
+                const prevDate = (prev.ScheduledDepartureDate || '').slice(0, 10);
+                
+                prevFlightHtml = `
+                    <a href="#" 
+                       onclick="event.preventDefault(); triggerPreviousFlight('${prevNumber}', '${prevDate}', '${prevOrigin}');"
+                       style="color: #f0f0f0; font-weight: normal; font-size: 0.8em; margin-right: 15px; text-decoration: none; cursor: pointer; border-bottom: 1px dashed #888;"
+                       title="Click to search this previous flight">
+                        Prev: ${prevAirline}${prevNumber} ${prevOrigin} → ${prevDestination}
+                    </a>
+                `;
+            } else {
+                prevFlightHtml = `<span style="color: #b8b8d0; font-weight: normal; font-size: 0.8em; margin-right: 15px;">No previous flight</span>`;
+            }
+
             const html = `
                 <div class="flight-header">
                     <div class="flight-number-line">
@@ -303,9 +307,15 @@
                     </div>
                     
                     <div class="route-line">
-                        ${departureStand ? `<span style="color: #ffc107;">(${departureStand})</span>` : ''}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${fd.OriginAirportIATACode || '-'} → ${fd.FinalAirportIATACode || '-'}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${arrivalStand ? `<span style="color: #ffc107;">(${arrivalStand})</span>` : ''}
+                        ${departureStand ? `<span style="color: #ffc107;">(${departureStand})</span>` : ''}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                        ${fd.OriginAirportIATACode || '-'} → ${fd.FinalAirportIATACode || '-'}
+                        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${arrivalStand ? `<span style="color: #ffc107;">(${arrivalStand})</span>` : ''}
                     </div>
                     
+                    <div style="text-align: center; margin: 5px 0 10px 0;">
+                        ${prevFlightHtml}
+                    </div>
+
                     <div class="time-comparison">
                         <div class="time-line">
                             <span class="time-label">Scheduled:</span>
@@ -335,15 +345,6 @@
                     </div>
                     ` : ''}
                 </div>
-
-                ${flight.PreviousFlight ? `
-                <div class="previous-flight-section">
-                    <div class="section-title">Previous Flight</div>
-                    <div id="previousFlightSection">
-                        <div class="loading">Loading previous flight...</div>
-                    </div>
-                </div>
-                ` : '<div class="section-title">Previous Flight</div><div style="color: #b8b8d0; font-size: 0.9em; margin: 10px 0;">No previous flight data</div>'}
 
                 <div id="crewSection"></div>
 
@@ -397,14 +398,10 @@
 
         function displayCrewMembers(crewData) {
             if (!crewData) return;
-            
-            // Handle both the raw array sent by the bookmarklet, or the wrapped object format
             const members = Array.isArray(crewData) ? crewData : crewData.MembersTeamFlight;
-            
             if (!members || members.length === 0) return;
             
             const crewSection = document.getElementById('crewSection');
-            
             let html = `<div class="section-title">Crew Members</div><div class="crew-list">`;
             members.forEach((member, index) => {
                 const profile = member.Profile || {};
@@ -413,7 +410,6 @@
                 const seniorityNumber = seniorityText.replace(/[^0-9]/g, '') || '-';
                 const flightRole = member.FlightRole || '';
                 const roleText = flightRole ? ` ${flightRole}` : '';
-                
                 const crewId = member.CrewMemberUniqueId || '-';
                 const crewIdDisplay = crewId !== '-' ? `<a href="#" onclick="setCrewIdAndNavigate('${crewId}')" style="color: #ffc107; text-decoration: none; cursor: pointer;">${crewId}</a>` : '-';
                 
@@ -422,18 +418,9 @@
                         <div class="crew-name">${member.Names || ''} ${member.LastName || ''}</div>
                         <div class="crew-position">${member.Position || 'Unknown'} ${seniorityNumber !== '-' ? `(${seniorityNumber})` : ''}${roleText}</div>
                         <div class="crew-details" id="crew-details-${index}">
-                            <div class="crew-detail-item">
-                                <span>Crew ID:</span>
-                                <span>${crewIdDisplay}</span>
-                            </div>
-                            <div class="crew-detail-item">
-                                <span>Base:</span>
-                                <span>${profile.Base || '-'}</span>
-                            </div>
-                            <div class="crew-detail-item">
-                                <span>Fleet:</span>
-                                <span>${fleet}</span>
-                            </div>
+                            <div class="crew-detail-item"><span>Crew ID:</span><span>${crewIdDisplay}</span></div>
+                            <div class="crew-detail-item"><span>Base:</span><span>${profile.Base || '-'}</span></div>
+                            <div class="crew-detail-item"><span>Fleet:</span><span>${fleet}</span></div>
                             ${profile.TelephoneNumber ? `<div class="crew-detail-item"><span>Phone:</span><span>${profile.TelephoneNumber}</span></div>` : ''}
                         </div>
                     </div>
@@ -464,11 +451,7 @@
                 .then(r => r.json())
                 .then(data => {
                     if (data.success) window.location.href = '/calendar';
-                    else {
-                        alert('Failed to switch crew');
-                        searchBtn.disabled = false;
-                        searchBtn.textContent = 'Search';
-                    }
+                    else { alert('Failed to switch crew'); searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
                 });
         }
     </script>

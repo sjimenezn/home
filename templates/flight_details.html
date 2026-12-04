@@ -97,7 +97,7 @@
                 <div class="input-group">
                     <label>Flight Number *</label>
                     <div class="input-row">
-                        <input type="text" id="flight_number" class="short-input" required placeholder="210" maxlength="4" value="{{ flight_number or '' }}">
+                        <input type="text" id="flight_number" class="short-input" required placeholder="210" maxlength="4" value="{{ flight_number.replace('AV', '') if flight_number else '' }}">
                         <button type="button" class="button clear-btn" onclick="clearFlightNumber()">Clear</button>
                         <input type="date" id="departure_date" class="date-input" required value="{{ local_date or '' }}">
                     </div>
@@ -121,6 +121,51 @@
     </div>
 
     <script>
+        // Intercept the manual search form submission
+        document.getElementById('flightSearchForm').addEventListener('submit', function(e) {
+            e.preventDefault();
+            
+            const searchBtn = document.getElementById('searchBtn');
+            const flight = document.getElementById('flight_number').value.trim();
+            const date = document.getElementById('departure_date').value;
+            const origin = document.getElementById('origin_airport').value.trim().toUpperCase();
+            
+            if (!flight || !date || !origin) return;
+            
+            searchBtn.disabled = true;
+            searchBtn.textContent = 'Searching...';
+            
+            // Send the search request to the server so the bookmarklet picks it up
+            fetch('/trigger_manual_search', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    flight_number: flight,
+                    departure_date: date,
+                    origin: origin
+                })
+            }).then(() => {
+                // Show the loading overlay and start polling
+                dataLoaded = false;
+                document.getElementById('loading').classList.remove('hidden');
+                document.getElementById('resultsSection').classList.add('hidden');
+                document.getElementById('errorMessage').classList.add('hidden');
+                
+                if (pollInterval) clearInterval(pollInterval);
+                pollInterval = setInterval(checkForData, 3000);
+                
+                // Reset the button text after 5 seconds
+                setTimeout(() => {
+                    searchBtn.disabled = false;
+                    searchBtn.textContent = 'Search';
+                }, 5000);
+            }).catch(err => {
+                alert("Error triggering search: " + err);
+                searchBtn.disabled = false;
+                searchBtn.textContent = 'Search';
+            });
+        });
+
         const initialFlight = "{{ flight_number or '' }}";
         const initialDate = "{{ local_date or '' }}";
         const initialOrigin = "{{ origin_airport or '' }}";
@@ -217,7 +262,7 @@
                     <div class="flight-number-line">
                         <div class="flight-info">
                             <div class="flight-number" id="flightNumberTop">
-                                ${flight.Flight?.Airline || 'AV'}${flight.Flight?.CommercialFlightNumber || '-'}
+                                ${flight.Flight?.Airline || 'AV'}${(flight.Flight?.CommercialFlightNumber || '-').replace(/[^0-9]/g, '')}
                             </div>
                             <div class="flight-details">${gateInfo ? `<div class="gate-info">${gateInfo}</div>` : ''}</div>
                         </div>
@@ -324,11 +369,17 @@
         }
 
         function displayCrewMembers(crewData) {
-            if (!crewData || !crewData.MembersTeamFlight || crewData.MembersTeamFlight.length === 0) return;
+            if (!crewData) return;
+            
+            // Handle both the raw array sent by the bookmarklet, or the wrapped object format
+            const members = Array.isArray(crewData) ? crewData : crewData.MembersTeamFlight;
+            
+            if (!members || members.length === 0) return;
+            
             const crewSection = document.getElementById('crewSection');
             
             let html = `<div class="section-title">Crew Members</div><div class="crew-list">`;
-            crewData.MembersTeamFlight.forEach((member, index) => {
+            members.forEach((member, index) => {
                 const profile = member.Profile || {};
                 const fleet = profile.Qualifications ? profile.Qualifications.join(', ') : (profile.RawQualifications || '-');
                 const seniorityText = profile.Superiority || '';

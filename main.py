@@ -721,7 +721,26 @@ def requests_complete(req_id):
         job["status"] = "error" if body.get("error") else "done"
     return jsonify({"success": True})
 
-
+@app.route('/check_flight_status', methods=['GET', 'OPTIONS'])
+def check_flight_status():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        return resp
+        
+    flight = request.args.get('flight', '')
+    if FLIGHT_DETAILS_STATE["details"] and FLIGHT_DETAILS_STATE["flight"] == flight:
+        resp = jsonify({
+            "success": True, 
+            "details": FLIGHT_DETAILS_STATE["details"],
+            "members": FLIGHT_DETAILS_STATE["members"]
+        })
+    else:
+        resp = jsonify({"success": False})
+        
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+  
 @app.route('/requests/<req_id>/requeue', methods=['POST'])
 def requests_requeue(req_id):
     with _pending_lock:

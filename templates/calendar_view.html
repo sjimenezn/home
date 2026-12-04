@@ -327,7 +327,8 @@
                 <p>Click "Refresh Schedule" to load your schedule.</p>
             </div>
         {% endif %}
-                <div class="bottom-nav-row">
+
+        <div class="bottom-nav-row">
             <button class="chevron-bottom chevron-bottom-left" onclick="navigateMonth(-1)" id="prevMonthBottom">〈</button>
             <div class="title-center">
                 <h1>
@@ -380,13 +381,17 @@
 
             <div class="info-box">
                 <p>Current Crew ID: <strong>{{ current_crew_id }}</strong></p>
-                <p>{{ acquired_text }}</p>
                 <p>Flight time: {{ total_actual_hours }}h {{ total_actual_minutes }}m (Scheduled: {{ total_scheduled_hours }}h {{ total_scheduled_minutes }}m)</p>
+                {% if last_fetch %}
+                <p>Last updated: {{ last_fetch }}</p>
+                {% endif %}
             </div>
 
             {% if fetch_banner %}
             <div class="fetch-banner {% if mac_not_ready %}notready{% elif fetch_is_live %}live{% else %}cached{% endif %}"
-                 {% if pending_request_id %}data-request-id="{{ pending_request_id }}"{% endif %}>
+                 {% if pending_request_id %}data-request-id="{{ pending_request_id }}"{% endif %}
+                 {% if pending_status %}data-initial-status="{{ pending_status }}"{% endif %}
+                 {% if pending_age %}data-initial-age="{{ pending_age }}"{% endif %}>
                 {% if fetch_is_live %}<span class="spinner"></span>{% endif %}
                 {{ fetch_banner }}
                 {% if pending_request_id %}
@@ -415,22 +420,43 @@
         const originalText = button.textContent;
         button.disabled = true;
         button.textContent = '⏳';
-        window.location.href = `/download_pdf?type=${type}&month=${currentMonth}&year=${currentYear}`;
-        setTimeout(() => { button.disabled = false; button.textContent = originalText; }, 3000);
+        let url = `/download_pdf?type=${type}&month=${currentMonth}&year=${currentYear}`;
+        window.location.href = url;
+        setTimeout(() => { button.disabled = false; button.innerHTML = originalText; }, 3000);
     }
 
     function reloadWithMyId() {
-        window.location.href = '/calendar';
+        document.getElementById('loadingOverlay').style.display = 'flex';
+        fetch('/update_crew_id?crew_id=1032385184')
+            .then(() => window.location.reload())
+            .catch(err => {
+                alert('Error: ' + err);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            });
     }
 
     function restorePreviousCrew() {
-        // Prev ID disabled until a stored previous value exists
+        document.getElementById('loadingOverlay').style.display = 'flex';
+        fetch('/restore_previous_crew_id')
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) { window.location.reload(); return; }
+                if (data.error) alert(data.error);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            })
+            .catch(err => {
+                alert('Error: ' + err);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            });
     }
 
     function handleCrewSelect() {
-        const value = document.getElementById('crewSelectorInput').value.trim();
-        const match = value.match(/\d{4,10}\s*$/);
-        if (match) updateCrewId(match[0]);
+        const input = document.getElementById('crewSelectorInput');
+        const selectedValue = input.value.trim();
+        if (selectedValue.length >= 8) {
+            const crewId = selectedValue.slice(-8).trim();
+            updateCrewId(crewId);
+        }
     }
 
     function clearDropdown() {
@@ -439,17 +465,29 @@
     }
 
     function updateCrewId(crewId = null) {
-        if (!crewId) crewId = document.getElementById('crewSelectorInput').value.trim();
+        if (!crewId) {
+            crewId = document.getElementById('crewSelectorInput').value.trim();
+            if (crewId.length >= 8) crewId = crewId.slice(-8).trim();
+        }
         if (!crewId) { alert('Please select or enter a crew member'); return; }
-        window.location.href = '/calendar?crew=' + encodeURIComponent(crewId);
+        document.getElementById('loadingOverlay').style.display = 'flex';
+        fetch('/update_crew_id?crew_id=' + crewId)
+            .then(() => window.location.reload())
+            .catch(err => {
+                alert('Error: ' + err);
+                document.getElementById('loadingOverlay').style.display = 'none';
+            });
     }
 
     function jumpToMonth() {
-        const year = parseInt(document.getElementById('yearSelector').value);
-        const month = parseInt(document.getElementById('monthSelector').value);
+        const monthSelect = document.getElementById('monthSelector');
+        const yearSelect = document.getElementById('yearSelector');
+        const selectedMonth = parseInt(monthSelect.value);
+        const selectedYear = parseInt(yearSelect.value);
+        document.getElementById('loadingOverlay').style.display = 'flex';
         const url = new URL(window.location);
-        url.searchParams.set('year', year);
-        url.searchParams.set('month', month);
+        url.searchParams.set('year', selectedYear);
+        url.searchParams.set('month', selectedMonth);
         window.location.href = url.toString();
     }
 
@@ -458,6 +496,7 @@
         let newMonth = currentMonth + direction;
         if (newMonth > 12) { newMonth = 1; newYear++; }
         else if (newMonth < 1) { newMonth = 12; newYear--; }
+        document.getElementById('loadingOverlay').style.display = 'flex';
         const url = new URL(window.location);
         url.searchParams.set('year', newYear);
         url.searchParams.set('month', newMonth);
@@ -465,6 +504,10 @@
     }
 
     function refreshCurrentMonth() {
+        const floatingBtn = document.querySelector('.floating-button');
+        floatingBtn.classList.add('loading');
+        floatingBtn.disabled = true;
+        document.getElementById('loadingOverlay').style.display = 'flex';
         const url = new URL('/refresh', window.location.origin);
         url.searchParams.set('year', currentYear);
         url.searchParams.set('month', currentMonth);
@@ -474,13 +517,22 @@
     }
 
     document.addEventListener('DOMContentLoaded', function() {
+        setTimeout(() => {
+            document.getElementById('loadingOverlay').style.display = 'none';
+        }, 500);
+
         const banner = document.querySelector('.fetch-banner[data-request-id]');
         if (!banner) return;
+
         const reqId = banner.getAttribute('data-request-id');
         const statusEl = document.getElementById('fetchStatusText');
+        const dotEl = banner.querySelector('.status-line .dot');
         let stopped = false;
 
-        function setStatus(text) { if (statusEl) statusEl.textContent = text; }
+        function setStatus(text, cls) {
+            if (statusEl) statusEl.textContent = text;
+            if (dotEl) dotEl.className = 'dot ' + cls;
+        }
 
         function tick() {
             if (stopped) return;
@@ -488,18 +540,26 @@
                 .then(r => r.json())
                 .then(j => {
                     if (stopped) return;
-                    if (!j.success) { setStatus('Request not found, reloading…'); return; }
+                    if (!j.success) { setStatus('Request not found — reloading…', 'slow'); return; }
                     if (j.status === 'done' || j.status === 'error') {
+                        // Stop polling immediately so the reload doesn't race a new tick
                         stopped = true;
                         window.location.reload();
                         return;
                     }
                     const age = j.age_seconds || 0;
-                    if (j.status === 'pending') setStatus(`Waiting for Mac… ${age}s`);
-                    else if (j.status === 'claimed') setStatus(`Mac is fetching… ${j.claimed_seconds_ago || 0}s`);
-                    else setStatus(`Superseded (${j.status}), reloading…`);
+                    const claimedAgo = j.claimed_seconds_ago;
+                    if (j.status === 'pending') {
+                        if (age > 45) setStatus(`Waiting for Mac… ${age}s (Mac may be offline)`, 'slow');
+                        else setStatus(`Waiting for Mac… ${age}s`, 'waiting');
+                    } else if (j.status === 'claimed') {
+                        if (claimedAgo !== null && claimedAgo > 45) setStatus(`Mac is fetching… ${claimedAgo}s (taking long)`, 'slow');
+                        else setStatus(`Mac is fetching… ${claimedAgo || 0}s`, 'fetching');
+                    } else {
+                        setStatus(`Superseded (${j.status}) — reloading…`, 'slow');
+                    }
                 })
-                .catch(() => setStatus('Network hiccup, retrying…'));
+                .catch(() => setStatus('Network hiccup — retrying…', 'slow'));
         }
 
         tick();
@@ -507,5 +567,34 @@
         setTimeout(() => clearInterval(timer), 6 * 60 * 1000);
     });
     </script>
+
+    <!-- Trigger Bookmarklet Script -->
+    {% if trigger_bookmarklet %}
+    <script>
+    document.addEventListener("DOMContentLoaded", function() {
+        console.log("Koyeb: Sending TRIGGER_REFRESH to TripTrade bookmarklet...");
+        
+        var iframe = document.createElement('iframe');
+        iframe.style.display = 'none';
+        iframe.src = 'https://mycrew.avianca.com/app/forms/trip-trade';
+        
+        iframe.onload = function() {
+            try {
+                iframe.contentWindow.postMessage('TRIGGER_REFRESH', 'https://mycrew.avianca.com');
+                
+                var banner = document.createElement('div');
+                banner.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#81c784;color:#111;padding:10px 20px;border-radius:5px;font-weight:bold;z-index:9999;box-shadow:0 4px 6px rgba(0,0,0,0.3);';
+                banner.textContent = '📡 Request sent to TripTrade bookmarklet';
+                document.body.appendChild(banner);
+                setTimeout(function() { banner.remove(); }, 3000);
+            } catch (e) {
+                console.error("Could not trigger bookmarklet:", e);
+            }
+            setTimeout(function() { document.body.removeChild(iframe); }, 1000);
+        };
+        document.body.appendChild(iframe);
+    });
+    </script>
+    {% endif %}
 </body>
 </html>

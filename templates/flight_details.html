@@ -136,6 +136,11 @@
             document.getElementById('departure_date').value = `${yyyy}-${mm}-${dd}`;
         }
 
+        // NEW: scroll helper (same as the old template's scrollDown350px)
+        function scrollDown350px() {
+            window.scrollBy({ top: 350, behavior: 'smooth' });
+        }
+
         document.getElementById('flightSearchForm').addEventListener('submit', function(e) {
             e.preventDefault();
             const searchBtn = document.getElementById('searchBtn');
@@ -174,6 +179,8 @@
             displayFlightDetails(preloadedDetails);
             displayCrewMembers(preloadedMembers);
             document.getElementById('resultsSection').classList.remove('hidden');
+            // NEW: scroll after preloaded data renders
+            setTimeout(scrollDown350px, 300);
         {% else %}
             if (initialFlight) {
                 document.getElementById('loading').classList.remove('hidden');
@@ -194,6 +201,8 @@
                         displayFlightDetails(j.details);
                         if (j.members) displayCrewMembers(j.members);
                         document.getElementById('resultsSection').classList.remove('hidden');
+                        // NEW: scroll after polled data renders
+                        setTimeout(scrollDown350px, 300);
                     }
                 }).catch(e => {});
         }
@@ -210,6 +219,8 @@
             document.getElementById('departure_date').value = date;
             document.getElementById('origin_airport').value = origin;
             document.getElementById('flightSearchForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+            // NEW: jump back to top when starting a new search from a previous flight
+            window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
         function displayFlightDetails(flight) {
@@ -226,7 +237,7 @@
                 fd = flight.Flight;
             }
             if (!fd || !fd.CommercialFlightNumber) {
-                fd = flight; // last-resort fallback
+                fd = flight;
             }
 
             // ---- PREVIOUS FLIGHT ----

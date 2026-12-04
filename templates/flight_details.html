@@ -219,8 +219,29 @@
                 return;
             }
 
-            const fd = flight.FlighAssignement || flight.Flight || {};
-            const prev = flight.PreviousFlight || null;
+            // Fix: Force current flight to use FlighAssignement first
+            let fd = flight.FlighAssignement;
+            if (!fd || !fd.CommercialFlightNumber) {
+                fd = flight.Flight || {};
+            }
+            
+            // Fix: Extract previous flight data robustly from possible nesting
+            let prev = flight.PreviousFlight || null;
+            let prevAirline = 'AV';
+            let prevNumber = '';
+            let prevOrigin = '';
+            let prevDestination = '';
+            let prevDate = '';
+
+            if (prev) {
+                // Sometimes the previous flight is nested inside a 'Flight' object
+                const prevData = prev.Flight || prev;
+                prevAirline = prevData.Airline || 'AV';
+                prevNumber = (prevData.CommercialFlightNumber || prevData.FlightNumber || '').replace(/[^0-9]/g, '');
+                prevOrigin = prevData.OriginAirportIATACode || '';
+                prevDestination = prevData.FinalAirportIATACode || '';
+                prevDate = (prevData.ScheduledDepartureDate || prevData.ScheduleDepartureDateLOCAL || '').slice(0, 10);
+            }
 
             const statusClass = flight.FlightStatusCode === 'ARR' ? 'status-arrived' : 
                               flight.TimeDelayed ? 'status-delayed' : 'status-scheduled';
@@ -269,13 +290,7 @@
             const delayTotalTxt = totalDelayMinutes > 0 ? ` • ${totalDelayMinutes} min` : '';
             
             let prevFlightHtml = '';
-            if (prev) {
-                const prevAirline = prev.Airline || 'AV';
-                const prevNumber = (prev.CommercialFlightNumber || '').replace(/[^0-9]/g, '');
-                const prevOrigin = prev.OriginAirportIATACode || '-';
-                const prevDestination = prev.FinalAirportIATACode || '-';
-                const prevDate = (prev.ScheduledDepartureDate || '').slice(0, 10);
-                
+            if (prev && prevNumber) {
                 prevFlightHtml = `
                     <a href="#" 
                        onclick="event.preventDefault(); triggerPreviousFlight('${prevNumber}', '${prevDate}', '${prevOrigin}');"
@@ -293,7 +308,7 @@
                     <div class="flight-number-line">
                         <div class="flight-info">
                             <div class="flight-number" id="flightNumberTop">
-                                ${fd.Airline || 'AV'}${(fd.CommercialFlightNumber || '-').replace(/[^0-9]/g, '')}
+                                ${fd.Airline || 'AV'}${(fd.CommercialFlightNumber || '').replace(/[^0-9]/g, '')}
                             </div>
                             <div class="flight-details">${gateInfo ? `<div class="gate-info">${gateInfo}</div>` : ''}</div>
                         </div>

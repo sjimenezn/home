@@ -938,7 +938,24 @@ def refresh_month():
     args['trigger_bookmarklet'] = '1'
     return redirect(url_for('calendar_view', **args))
 
-
+@app.route('/debug/flight_state')
+def debug_flight_state():
+    with _flight_lock:
+        snap = dict(FLIGHT_DETAILS_STATE)
+    return jsonify({
+        "flight": snap["flight"],
+        "date": snap["date"],
+        "origin": snap["origin"],
+        "details_is_null": snap["details"] is None,
+        "members_is_null": snap["members"] is None,
+        "members_keys": list(snap["members"].keys()) if isinstance(snap["members"], dict) else None,
+        "members_count": (
+            len(snap["members"].get("MembersTeamFlight") or [])
+            if isinstance(snap["members"], dict) else None
+        ),
+        "details_top_keys": list(snap["details"].keys()) if isinstance(snap["details"], dict) else None,
+    })
+  
 @app.route('/calendar')
 def calendar_view():
     now = now_local()

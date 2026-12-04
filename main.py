@@ -733,8 +733,12 @@ def refresh_month():
     args = {'year': year, 'month': month}
     if crew is not None:
         args['crew'] = crew
-    return redirect(url_for('calendar_view', **args))
+        
+    # NEW: If we are refreshing our own calendar, tell the page to trigger the bookmarklet
+    if crew is None:
+        args['trigger_bookmarklet'] = '1'
 
+    return redirect(url_for('calendar_view', **args))
 
 @app.route('/calendar')
 def calendar_view():

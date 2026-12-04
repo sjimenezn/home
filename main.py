@@ -47,6 +47,7 @@ PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
 TRIGGER_STATE = {"refresh": False}
 FLIGHT_SEARCH_STATE = {"flight": "", "date": "", "origin": ""}
+FLIGHT_DETAILS_STATE = {"details": None, "members": None, "flight": "", "date": "", "origin": ""}
 
 _file_lock = threading.Lock()
 _meta_lock = threading.Lock()
@@ -966,7 +967,47 @@ def paxlist_page():
     pretty = json.dumps(PAX_STATE["data"], indent=2, ensure_ascii=False) if PAX_STATE["data"] else None
     return render_template('passengers.html', pretty=pretty, crew_names=crew_names)
 
+@app.route('/upload_flight_details', methods=['POST', 'OPTIONS'])
+def upload_flight_details():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        return resp
+    
+    body = request.get_json(silent=True) or {}
+    FLIGHT_DETAILS_STATE["details"] = body.get("details")
+    FLIGHT_DETAILS_STATE["members"] = body.get("members")
+    FLIGHT_DETAILS_STATE["flight"] = body.get("flight", "")
+    FLIGHT_DETAILS_STATE["date"] = body.get("date", "")
+    FLIGHT_DETAILS_STATE["origin"] = body.get("origin", "")
+    logger.info(f"Stored flight details for {body.get('flight')} {body.get('date')}")
+    
+    resp = jsonify({"success": True})
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
 
+
+@app.route('/flight_details')
+def flight_details():
+    flight_number = request.args.get('flight_number', '')
+    local_date = request.args.get('local_date', '')
+    origin_airport = request.args.get('origin_airport', '')
+    
+    # If no query, show whatever is currently stored
+    if not flight_number and FLIGHT_DETAILS_STATE["details"]:
+        flight_number = FLIGHT_DETAILS_STATE["flight"]
+        local_date = FLIGHT_DETAILS_STATE["date"]
+        origin_airport = FLIGHT_DETAILS_STATE["origin"]
+    
+    return render_template('flight_details.html',
+        flight_number=flight_number,
+        local_date=local_date,
+        origin_airport=origin_airport,
+        details=FLIGHT_DETAILS_STATE["details"],
+        members=FLIGHT_DETAILS_STATE["members"],
+    )
 @app.route('/paxlist/upload', methods=['POST'])
 def paxlist_upload():
     data, error = read_json_input('pax_file', 'pax_pasted')

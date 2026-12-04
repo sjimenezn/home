@@ -846,4 +846,80 @@ def calendar_view():
         pending_request_id=pending_request_id,
     )
     response = make_response(html)
-    response.headers['Cache-Control'] =
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
+    return response
+
+@app.route('/minimal')
+def minimal_view():
+    now = now_local()
+    year = request.args.get('year', type=int, default=now.year)
+    month = request.args.get('month', type=int, default=now.month)
+    crew = request.args.get('crew', default='1019043635')
+    if not valid_id(crew):
+        return "Invalid crew ID", 400
+    saved = read_roster(crew)
+    if saved is None:
+        return f"No saved roster for {crew}", 404
+    schedule = transform_assignments_to_calendar_data(clean_entries(saved), year, month)
+    month_calendar = create_calendar_view_data(schedule[0])
+    prev_y, prev_m = (year - 1, 12) if month == 1 else (year, month - 1)
+    next_y, next_m = (year + 1, 1) if month == 12 else (year, month + 1)
+    return render_template('minimal.html',
+        month_name=get_month_name(year, month),
+        month_calendar=month_calendar,
+        current_date=now.strftime('%Y-%m-%d'),
+        lazy_gate_flights=[],
+        crew=crew,
+        prev_url=url_for('minimal_view', crew=crew, year=prev_y, month=prev_m),
+        next_url=url_for('minimal_view', crew=crew, year=next_y, month=next_m))
+        
+@app.route('/colleague/<crew_id>')
+def read_colleague(crew_id):
+    if not valid_id(crew_id):
+        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
+    saved = read_roster(crew_id)
+    if saved is None:
+        return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
+    data = clean_entries(saved)
+    dates = [(a.get('StartDate') or '')[:10] for a in data if a.get('StartDate')]
+    return jsonify({
+        'success': True,
+        'crew_id': crew_id,
+        'count': len(data),
+        'first': min(dates) if dates else None,
+        'last': max(dates) if dates else None,
+        'assignments': data,
+    })
+
+
+@app.route('/colleagues')
+def list_colleagues():
+    ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
+                 if name.endswith('.json') and name[:-5] not in RESERVED_NAMES
+                 and valid_id(name[:-5]))
+    return jsonify({'crew_ids': ids, 'own_crew_id': get_own_full_id()})
+
+
+@app.route('/paxlist')
+def paxlist_page():
+    pretty = json.dumps(PAX_STATE["data"], indent=2, ensure_ascii=False) if PAX_STATE["data"] else None
+    return render_template('passengers.html', pretty=pretty, crew_names=crew_names)
+
+
+@app.route('/paxlist/upload', methods=['POST'])
+def paxlist_upload():
+    data, error = read_json_input('pax_file', 'pax_pasted')
+    if error:
+        return error, 400
+    if not isinstance(data, dict):
+        return "Expected the passenger list object", 400
+    PAX_STATE["data"] = data
+    logger.info(f"Loaded passenger list ({len(data.get('passengers', []))} passengers)")
+    return redirect(url_for('paxlist_page'))
+
+
+if __name__ == "__main__":
+    logger.info("Starting schedule and passenger viewer (uploads only)")
+    app.run(host='0.0.0.0', port=8000, debug=False)

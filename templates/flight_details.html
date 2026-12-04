@@ -136,7 +136,6 @@
             document.getElementById('departure_date').value = `${yyyy}-${mm}-${dd}`;
         }
 
-        // NEW: scroll helper (same as the old template's scrollDown350px)
         function scrollDown350px() {
             window.scrollBy({ top: 350, behavior: 'smooth' });
         }
@@ -179,7 +178,6 @@
             displayFlightDetails(preloadedDetails);
             displayCrewMembers(preloadedMembers);
             document.getElementById('resultsSection').classList.remove('hidden');
-            // NEW: scroll after preloaded data renders
             setTimeout(scrollDown350px, 300);
         {% else %}
             if (initialFlight) {
@@ -201,7 +199,6 @@
                         displayFlightDetails(j.details);
                         if (j.members) displayCrewMembers(j.members);
                         document.getElementById('resultsSection').classList.remove('hidden');
-                        // NEW: scroll after polled data renders
                         setTimeout(scrollDown350px, 300);
                     }
                 }).catch(e => {});
@@ -219,7 +216,6 @@
             document.getElementById('departure_date').value = date;
             document.getElementById('origin_airport').value = origin;
             document.getElementById('flightSearchForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-            // NEW: jump back to top when starting a new search from a previous flight
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
@@ -239,6 +235,10 @@
             if (!fd || !fd.CommercialFlightNumber) {
                 fd = flight;
             }
+
+            // FIX: prefer Flight for time fields — it has the *LOCAL names.
+            // FlighAssignement uses non-LOCAL "Scheduled...Date"/"DepartureDate" names.
+            const timeSrc = (flight.Flight && flight.Flight.CommercialFlightNumber) ? flight.Flight : fd;
 
             // ---- PREVIOUS FLIGHT ----
             // Comes from the FlightDetails response, uses Prv_* prefixed keys.
@@ -286,14 +286,14 @@
             const tailNumberHtml = invalidTail ? '-' :
                 `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
 
-            // ---- TIMES ----
-            const scheduledDeparture = fd.ScheduleDepartureDateLOCAL || '';
-            const actualDeparture    = fd.DepartureDateLOCAL || '';
-            const scheduledArrival   = fd.ScheduleArrivalDateLOCAL || '';
-            const actualArrival      = fd.ArrivalDateLOCAL || '';
+            // FIX: read times with both naming conventions as fallback
+            const scheduledDeparture = timeSrc.ScheduleDepartureDateLOCAL || timeSrc.ScheduledDepartureDate || '';
+            const actualDeparture    = timeSrc.DepartureDateLOCAL || timeSrc.DepartureDate || '';
+            const scheduledArrival   = timeSrc.ScheduleArrivalDateLOCAL || timeSrc.ScheduledArrivalDate || '';
+            const actualArrival      = timeSrc.ArrivalDateLOCAL || timeSrc.ArrivalDate || '';
 
-            const scheduledDurationNum = parseFloat(fd.ScheduledDuration || 0);
-            const actualDurationNum    = parseFloat(fd.Duration || 0);
+            const scheduledDurationNum = parseFloat(timeSrc.ScheduledDuration || 0);
+            const actualDurationNum    = parseFloat(timeSrc.Duration || 0);
 
             const scheduledDurationFormatted = formatDuration(scheduledDurationNum);
             const actualDurationFormatted    = formatDuration(actualDurationNum);

@@ -621,7 +621,6 @@ def trigger_flight_search():
     # Legacy compatibility: accept ?flight=9204&date=...&origin=...
     if not number:
         legacy_number = (request.args.get('flight') or '').strip().upper()
-        # Accept "AV9204" or "9204" — strip any leading letters
         digits = ''.join(ch for ch in legacy_number if ch.isdigit())
         if digits:
             number = digits
@@ -688,7 +687,11 @@ def upload_flight_details():
         FLIGHT_DETAILS_STATE["flight"] = key
         FLIGHT_DETAILS_STATE["date"] = body.get("date", "")
         FLIGHT_DETAILS_STATE["origin"] = body.get("origin", "")
-    logger.info(f"Stored flight details for {key} {body.get('date')}")
+        # Clear the trigger immediately so the bookmarklet stops re-processing this flight.
+        if FLIGHT_SEARCH_STATE["key"] == key:
+            for k in FLIGHT_SEARCH_STATE:
+                FLIGHT_SEARCH_STATE[k] = ""
+    logger.info(f"Stored flight details for {key} {body.get('date')} (trigger cleared)")
 
     resp = jsonify({"success": True})
     resp.headers['Access-Control-Allow-Origin'] = '*'

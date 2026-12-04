@@ -15,6 +15,7 @@ Paired upload (bookmarklet):
 import os
 import json
 import uuid
+import time
 import logging
 import tempfile
 import threading
@@ -44,6 +45,7 @@ RESERVED_NAMES = {"id_map", "last_fetch", "state"}
 
 PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
+TRIGGER_STATE = {"refresh": False}
 
 _file_lock = threading.Lock()
 _meta_lock = threading.Lock()
@@ -553,6 +555,21 @@ def mac_status():
     return jsonify({"success": True, **snap})
 
 
+@app.route('/trigger', methods=['POST', 'GET'])
+def trigger_bookmarklet():
+    TRIGGER_STATE["refresh"] = True
+    def reset():
+        time.sleep(5)
+        TRIGGER_STATE["refresh"] = False
+    threading.Thread(target=reset, daemon=True).start()
+    return "Triggered", 200
+
+
+@app.route('/check_trigger', methods=['GET'])
+def check_trigger():
+    return jsonify({"trigger": TRIGGER_STATE["refresh"]})
+
+
 @app.route('/upload', methods=['GET', 'POST'])
 def upload():
     if request.method == 'GET':
@@ -734,11 +751,11 @@ def refresh_month():
     if crew is not None:
         args['crew'] = crew
         
-    # NEW: If we are refreshing our own calendar, tell the page to trigger the bookmarklet
-    if crew is None:
-        args['trigger_bookmarklet'] = '1'
+    # Tell the page to trigger the bookmarklet
+    args['trigger_bookmarklet'] = '1'
 
     return redirect(url_for('calendar_view', **args))
+
 
 @app.route('/calendar')
 def calendar_view():
@@ -824,6 +841,9 @@ def calendar_view():
     else:
         fetch_banner = f"Showing saved data for {get_month_name(year, month)}"
 
+    # Check if we need to trigger the bookmarklet
+    trigger_bookmarklet = request.args.get('trigger_bookmarklet') == '1'
+
     html = render_template('calendar_view.html',
         schedule_data=schedule_data,
         total_assignments=total_assignments,
@@ -848,6 +868,7 @@ def calendar_view():
         fetch_is_live=fetch_is_live,
         mac_not_ready=not mac_ready,
         pending_request_id=pending_request_id,
+        trigger_bookmarklet=trigger_bookmarklet
     )
     response = make_response(html)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'

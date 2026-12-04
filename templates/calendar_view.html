@@ -514,17 +514,56 @@
         window.location.href = url.toString();
     }
 
-    function refreshCurrentMonth() {
+    // Fires /trigger, then polls /last_fetch until the timestamp flips, then reloads.
+    async function refreshCurrentMonth() {
         const floatingBtn = document.querySelector('.floating-button');
         floatingBtn.classList.add('loading');
         floatingBtn.disabled = true;
-        document.getElementById('loadingOverlay').style.display = 'flex';
-        const url = new URL('/refresh', window.location.origin);
-        url.searchParams.set('year', currentYear);
-        url.searchParams.set('month', currentMonth);
-        const crew = new URL(window.location).searchParams.get('crew');
-        if (crew) url.searchParams.set('crew', crew);
-        window.location.href = url.toString();
+
+        const crew  = "{{ current_crew_id }}";
+        const year  = currentYear;
+        const month = currentMonth;
+        const mk    = String(year) + "-" + String(month).padStart(2, "0");
+
+        // 1. Snapshot the current last_fetch timestamp for this crew/month
+        let before = null;
+        try {
+            const r = await fetch(`/last_fetch/${crew}/${mk}`, { cache: 'no-store' });
+            const j = await r.json();
+            if (j.success) before = j.ts;
+        } catch (e) {
+            console.warn("last_fetch snapshot failed:", e);
+        }
+
+        // 2. Fire the trigger the calendar reload bookmarklet polls
+        fetch('/trigger', { method: 'GET', cache: 'no-store' }).catch(() => {});
+
+        // 3. Poll /last_fetch until the timestamp changes, then reload
+        const start = Date.now();
+        const TIMEOUT_MS = 60000;
+        const POLL_MS    = 1000;
+
+        function tick() {
+            if (Date.now() - start > TIMEOUT_MS) {
+                console.warn("refreshCurrentMonth: timed out waiting for fresh data");
+                floatingBtn.classList.remove('loading');
+                floatingBtn.disabled = false;
+                return;
+            }
+            fetch(`/last_fetch/${crew}/${mk}`, { cache: 'no-store' })
+                .then(r => r.json())
+                .then(j => {
+                    if (j.success && j.ts && j.ts !== before) {
+                        const url = new URL(window.location.href);
+                        url.searchParams.delete('trigger_bookmarklet');
+                        window.location.href = url.toString();
+                    } else {
+                        setTimeout(tick, POLL_MS);
+                    }
+                })
+                .catch(() => setTimeout(tick, POLL_MS));
+        }
+        tick();
     }
 
     // Flight search: clicking the flight number triggers the bookmarklet and
@@ -630,20 +669,8 @@
     });
     </script>
 
-    <!-- Trigger Bookmarklet Script -->
-    {% if trigger_bookmarklet %}
-    <script>
-    document.addEventListener("DOMContentLoaded", function() {
-        console.log("Koyeb: Sending trigger to /trigger endpoint...");
-        fetch('/trigger').then(() => {
-            var banner = document.createElement('div');
-            banner.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#81c784;color:#111;padding:10px 20px;border-radius:5px;font-weight:bold;z-index:9999;box-shadow:0 4px 6px rgba(0,0,0,0.3);';
-            banner.textContent = '📡 Trigger sent to TripTrade bookmarklet';
-            document.body.appendChild(banner);
-            setTimeout(function() { banner.remove(); }, 3000);
-        });
-    });
-    </script>
-    {% endif %}
+    <!-- The old {% if trigger_bookmarklet %} auto-trigger block was removed.
+         /trigger is now fired from refreshCurrentMonth() above, right before
+         polling /last_fetch for the new timestamp. -->
 </body>
 </html>

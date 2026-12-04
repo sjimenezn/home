@@ -35,7 +35,8 @@ os.makedirs(DATA_DIR, exist_ok=True)
 ID_MAP_PATH = os.path.join(DATA_DIR, "id_map.json")
 LAST_FETCH_PATH = os.path.join(DATA_DIR, "last_fetch.json")
 STATE_PATH = os.path.join(DATA_DIR, "state.json")
-RESERVED_NAMES = {"id_map", "last_fetch", "state"}
+LAST_UPLOAD_PATH = os.path.join(DATA_DIR, "last_upload.json")
+RESERVED_NAMES = {"id_map", "last_fetch", "state", "last_upload"}
 
 PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
@@ -99,6 +100,24 @@ def write_json(path, data):
         if os.path.exists(tmp):
             os.remove(tmp)
         raise
+
+
+def record_upload(kind, crew_id, data, extra=None):
+    """Persist the most recent upload so it can be inspected later."""
+    with _meta_lock:
+        snapshot = read_json(LAST_UPLOAD_PATH, {}) or {}
+        dates = [(a.get('StartDate') or '')[:10]
+                 for a in clean_entries(data) if a.get('StartDate')]
+        snapshot[kind] = {
+            "crew_id": str(crew_id or ""),
+            "saved_at": now_local().isoformat(),
+            "count": len(clean_entries(data)),
+            "first": min(dates) if dates else None,
+            "last": max(dates) if dates else None,
+            "extra": extra or {},
+            "data": clean_entries(data),
+        }
+        write_json(LAST_UPLOAD_PATH, snapshot)
 
 
 def get_own_full_id():
@@ -779,6 +798,8 @@ def upload():
                             "saved_at": now_local().isoformat(),
                             "data": ac['data']})
             logger.info(f"Stored AC summary for {ac_id}: {len(ac['data'])} items")
+            record_upload("ac_raw", ac_id, ac['data'],
+                          extra={"unique_id": str(ac.get('unique_id') or '')})
             return jsonify({"success": True, "stored": "assignmentsCompleteRaw", "count": len(ac['data'])})
 
         if 'own' in body and 'target' in body:
@@ -792,6 +813,10 @@ def upload():
                 logger.error(f"Pair save failed: {e}")
                 return jsonify({"success": False, "error": str(e)}), 500
             close_request(body.get('request_id'))
+            record_upload("own", own.get('crew_id'), own.get('data'),
+                          extra={"unique_id": own.get('unique_id')})
+            record_upload("target", target.get('crew_id'), target.get('data'),
+                          extra={"unique_id": target.get('unique_id')})
             return jsonify({
                 "success": True,
                 "saved": {
@@ -824,6 +849,7 @@ def upload():
         for mk in {d[:7] for d in dates}:
             record_fetch(full_id, mk)
         logger.info(f"Upload saved for {full_id}: {result}")
+        record_upload("single", full_id, data, extra={"unique_id": unique_id})
     except (ValueError, RuntimeError) as e:
         logger.error(f"Upload failed for {full_id}: {e}")
         if request.is_json:
@@ -1074,6 +1100,48 @@ def minimal_view():
         crew=crew,
         prev_url=url_for('minimal_view', crew=crew, year=prev_y, month=prev_m),
         next_url=url_for('minimal_view', crew=crew, year=next_y, month=next_m))
+
+
+@app.route('/last_upload')
+def last_upload_view():
+    kind = request.args.get('kind', default='target')
+    snapshot = read_json(LAST_UPLOAD_PATH, {}) or {}
+    entry = snapshot.get(kind)
+
+    now = now_local()
+    year = request.args.get('year', type=int)
+    month = request.args.get('month', type=int)
+    if not year or not month:
+        if entry and entry.get('first'):
+            try:
+                d = datetime.strptime(entry['first'][:10], '%Y-%m-%d')
+                year, month = d.year, d.month
+            except ValueError:
+                year, month = now.year, now.month
+        else:
+            year, month = now.year, now.month
+
+    assignments = clean_entries(entry['data']) if entry else []
+    schedule_data = transform_assignments_to_calendar_data(assignments, year, month)
+    month_calendar = create_calendar_view_data(schedule_data[0])
+
+    prev_y, prev_m = (year - 1, 12) if month == 1 else (year, month - 1)
+    next_y, next_m = (year + 1, 1) if month == 12 else (year, month + 1)
+
+    kinds = list(snapshot.keys())
+
+    return render_template('last_upload.html',
+        kind=kind,
+        kinds=kinds,
+        entry=entry,
+        month_name=get_month_name(year, month),
+        month_calendar=month_calendar,
+        current_date=now.strftime('%Y-%m-%d'),
+        year=year,
+        month=month,
+        prev_url=url_for('last_upload_view', kind=kind, year=prev_y, month=prev_m),
+        next_url=url_for('last_upload_view', kind=kind, year=next_y, month=next_m),
+    )
 
 
 @app.route('/colleague/<crew_id>')

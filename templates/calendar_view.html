@@ -292,7 +292,12 @@
                                                 {% set stand_clean = '' %}
                                             {% endif %}
                                             <div>
-                                                <span class="flight-number" onclick="triggerFlightSearch('{{ assignment.flight_number }}', '{{ day.date }}', '{{ assignment.origin }}')">{{ assignment.flight_number }}</span><span class="gate-info" data-gate-key="{{ assignment.gate_key }}"{% if stand_clean %} style="display:none;"{% endif %}></span>{% if stand_clean %}{% if assignment.origin == "BOG" %}{% set gate_mapping = {'11': 'C1', '12': 'C2', '13': 'C3', '15': 'C5', '17': 'B8', '19': 'B7', '20': 'B7', '22': 'B6', '24': 'B5', '27': 'B3', '29': 'B2', '32': 'B1', '34': 'A1', '36': 'A2', '38': 'A3', '41': 'A4', '43': 'A5', '45': 'A6', '47': 'A8', '48': 'A9', '49': 'A10', '51': 'A11', '53': 'A12', '54': 'A13', '56': 'A14', '71': 'D1', '72': 'D3', '73': 'D5', '74': 'D9', '75': 'D11', '76': 'D13', '79': 'D15', '80': 'D15', '83': 'D15', '84': 'D14', '85': 'D12', '86': 'D10', '87': 'D8', '88': 'D4', '89': 'D2' } %}{% set new_gate = gate_mapping.get(stand_clean) %}<span class="departure-stand">{{ stand_clean }}</span>{% if new_gate %}<span class="gate-new-label">{{ new_gate }}</span>{% endif %}{% else %}<span class="departure-stand">{{ stand_clean }}</span>{% endif %}{% endif %}
+                                                <span class="flight-number"
+                                                      data-key="{{ assignment.flight_key }}"
+                                                      data-holding="{{ assignment.holding }}"
+                                                      data-number="{{ assignment.flight_number }}"
+                                                      data-date="{{ assignment.departure_date }}"
+                                                      data-origin="{{ assignment.origin }}">{{ assignment.flight_number }}</span><span class="gate-info" data-gate-key="{{ assignment.gate_key }}"{% if stand_clean %} style="display:none;"{% endif %}></span>{% if stand_clean %}{% if assignment.origin == "BOG" %}{% set gate_mapping = {'11': 'C1', '12': 'C2', '13': 'C3', '15': 'C5', '17': 'B8', '19': 'B7', '20': 'B7', '22': 'B6', '24': 'B5', '27': 'B3', '29': 'B2', '32': 'B1', '34': 'A1', '36': 'A2', '38': 'A3', '41': 'A4', '43': 'A5', '45': 'A6', '47': 'A8', '48': 'A9', '49': 'A10', '51': 'A11', '53': 'A12', '54': 'A13', '56': 'A14', '71': 'D1', '72': 'D3', '73': 'D5', '74': 'D9', '75': 'D11', '76': 'D13', '79': 'D15', '80': 'D15', '83': 'D15', '84': 'D14', '85': 'D12', '86': 'D10', '87': 'D8', '88': 'D4', '89': 'D2' } %}{% set new_gate = gate_mapping.get(stand_clean) %}<span class="departure-stand">{{ stand_clean }}</span>{% if new_gate %}<span class="gate-new-label">{{ new_gate }}</span>{% endif %}{% else %}<span class="departure-stand">{{ stand_clean }}</span>{% endif %}{% endif %}
                                             </div>
                                             <div class="route">
                                                 {{ assignment.origin }}-{{ assignment.destination }}<span class="status-dot {% if assignment.time_delayed %}delayed{% else %}on-time{% endif %}"></span>
@@ -415,6 +420,12 @@
     let currentYear = {{ current_calendar_year }};
     let currentMonth = {{ current_calendar_month }};
 
+    // Join key: holding + commercialFlightNumber, e.g. "AV9204". Never displayed.
+    function flightKey(holding, number) {
+        return String(holding || '').toUpperCase().trim() +
+               String(number  || '').toUpperCase().trim();
+    }
+
     function downloadPDF(type) {
         const button = event.target;
         const originalText = button.textContent;
@@ -516,27 +527,57 @@
         window.location.href = url.toString();
     }
 
-    function triggerFlightSearch(flightNumber, date, origin) {
-        var cleanFlight = String(flightNumber).replace(/[^0-9]/g, '');
-        
-        // Open the details page in a new tab (it will show the loading state until data arrives)
-        window.open('/flight_details?flight_number=' + cleanFlight + '&local_date=' + date + '&origin_airport=' + origin, '_blank');
-        
-        // Send the trigger to Koyeb backend
-        var url = '/trigger_flight_search?flight=' + cleanFlight + '&date=' + date + '&origin=' + origin;
-        
-        var banner = document.createElement('div');
-        banner.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#4fc3f7;color:#111;padding:10px 20px;border-radius:5px;font-weight:bold;z-index:9999;box-shadow:0 4px 6px rgba(0,0,0,0.3);';
-        banner.textContent = '✈️ Requesting flight ' + flightNumber + ' on ' + date;
-        document.body.appendChild(banner);
-        setTimeout(function() { banner.remove(); }, 3000);
-        
-        fetch(url).then(function(r) {
-            console.log("Flight trigger sent:", r.status);
-        }).catch(function(e) {
-            console.error("Failed to send flight trigger:", e);
+    // Flight search: clicking the flight number triggers the bookmarklet and
+    // opens the details tab. The bookmarklet will fill Avianca's form and POST
+    // the captured data back; the details tab polls until it arrives.
+    function triggerFlightSearch(el) {
+        const holding = el.dataset.holding || 'AV';
+        const number  = el.dataset.number  || '';
+        const date    = el.dataset.date    || '';   // YYYY-MM-DD of scheduled departure
+        const origin  = el.dataset.origin  || '';
+        const key     = el.dataset.key || flightKey(holding, number);
+
+        if (!number || !date || !origin) {
+            console.warn('triggerFlightSearch: missing fields', {holding, number, date, origin});
+            return;
+        }
+
+        // 1. Tell the bookmarklet what to search for
+        const qs = new URLSearchParams({
+            holding: holding,
+            commercialFlightNumber: number,
+            departureflightDate: date,
+            originAirportIATACode: origin,
         });
+        fetch('/trigger_flight_search?' + qs.toString())
+            .then(function (r) { console.log('Flight trigger sent:', r.status); })
+            .catch(function (e) { console.error('Flight trigger failed:', e); });
+
+        // 2. Toast
+        const banner = document.createElement('div');
+        banner.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#4fc3f7;' +
+            'color:#111;padding:10px 20px;border-radius:5px;font-weight:bold;z-index:9999;' +
+            'box-shadow:0 4px 6px rgba(0,0,0,0.3);';
+        banner.textContent = '✈️ Requesting ' + key + ' on ' + date;
+        document.body.appendChild(banner);
+        setTimeout(function () { banner.remove(); }, 3000);
+
+        // 3. Open the details tab keyed by the canonical flight key
+        window.open(
+            '/flight_details?flight_number=' + encodeURIComponent(key) +
+            '&local_date=' + encodeURIComponent(date) +
+            '&origin_airport=' + encodeURIComponent(origin),
+            '_blank'
+        );
     }
+
+    // Wire up click handlers on all flight numbers (once, delegated)
+    document.addEventListener('click', function (e) {
+        const el = e.target.closest('.flight-number');
+        if (!el) return;
+        e.preventDefault();
+        triggerFlightSearch(el);
+    });
 
     document.addEventListener('DOMContentLoaded', function() {
         setTimeout(() => {

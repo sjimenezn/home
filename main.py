@@ -46,6 +46,7 @@ RESERVED_NAMES = {"id_map", "last_fetch", "state"}
 PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
 TRIGGER_STATE = {"refresh": False}
+FLIGHT_SEARCH_STATE = {"flight": "", "date": "", "origin": ""}
 
 _file_lock = threading.Lock()
 _meta_lock = threading.Lock()
@@ -900,6 +901,39 @@ def minimal_view():
         prev_url=url_for('minimal_view', crew=crew, year=prev_y, month=prev_m),
         next_url=url_for('minimal_view', crew=crew, year=next_y, month=next_m))
         
+@app.route('/trigger_flight_search', methods=['POST', 'GET'])
+def trigger_flight_search():
+    flight = request.args.get('flight', '')
+    date = request.args.get('date', '')
+    origin = request.args.get('origin', '')
+    
+    FLIGHT_SEARCH_STATE["flight"] = flight
+    FLIGHT_SEARCH_STATE["date"] = date
+    FLIGHT_SEARCH_STATE["origin"] = origin
+    
+    def reset():
+        time.sleep(10)
+        FLIGHT_SEARCH_STATE["flight"] = ""
+        FLIGHT_SEARCH_STATE["date"] = ""
+        FLIGHT_SEARCH_STATE["origin"] = ""
+    
+    threading.Thread(target=reset, daemon=True).start()
+    return "Flight search triggered", 200
+
+
+@app.route('/check_flight_search', methods=['GET', 'OPTIONS'])
+def check_flight_search():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
+        return resp
+    
+    resp = jsonify(FLIGHT_SEARCH_STATE)
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+
+
 @app.route('/colleague/<crew_id>')
 def read_colleague(crew_id):
     if not valid_id(crew_id):

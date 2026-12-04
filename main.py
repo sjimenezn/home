@@ -2,20 +2,6 @@
 """
 Crew schedule and passenger list viewer. Data comes from uploads only.
 The app makes no calls to Avianca.
-
-ID vocabulary:
-  full_id   = the cedula typed into the page's input. Keys roster files, the dropdown, and state.
-  unique_id = the internal ID from crewMemberUniqueId in the response. Stored in id_map.json.
-
-Flight-search key:
-  holding                 = "AV" (Avianca; constant in this app)
-  commercialFlightNumber  = digits only, e.g. "9204"
-  key                     = holding + commercialFlightNumber = "AV9204"  (join key, never displayed)
-  departureflightDate     = YYYY-MM-DD (flight's scheduled departure date, not the duty day)
-
-Paired upload (bookmarklet):
-  {"own": {"crew_id": cedula, "unique_id": "32385184", "data": [...]},
-   "target": {"crew_id": cedula, "unique_id": "...", "data": [...]}}
 """
 
 import os
@@ -41,7 +27,7 @@ PENDING_TTL_MINUTES = 10
 CLAIM_TIMEOUT_MINUTES = 5
 RECENT_FETCH_MINUTES = 30
 MAC_HEARTBEAT_TTL_SECONDS = 30
-FLIGHT_TRIGGER_TTL_SECONDS = 180  # bumped from 45 to avoid missed triggers
+FLIGHT_TRIGGER_TTL_SECONDS = 180
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -81,8 +67,6 @@ PENDING = {}
 MAC_STATE = {"ready": False, "url": "", "last_seen": None, "note": ""}
 
 
-# ---------- time and validation ----------
-
 def now_local():
     return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=5)
 
@@ -91,8 +75,6 @@ def valid_id(value):
     value = str(value or "")
     return value.isdigit() and 4 <= len(value) <= 10
 
-
-# ---------- atomic JSON files ----------
 
 def read_json(path, default):
     try:
@@ -119,8 +101,6 @@ def write_json(path, data):
         raise
 
 
-# ---------- state: own cedula ----------
-
 def get_own_full_id():
     state = read_json(STATE_PATH, {}) or {}
     own = str(state.get("own_full_id") or "")
@@ -133,8 +113,6 @@ def set_own_full_id(full_id):
         state["own_full_id"] = full_id
         write_json(STATE_PATH, state)
 
-
-# ---------- id_map: full_id -> unique_id ----------
 
 def read_id_map():
     m = read_json(ID_MAP_PATH, {})
@@ -152,8 +130,6 @@ def remember_ids(full_id, unique_id):
             logger.info(f"Linked cedula {full_id} to unique ID {unique_id}")
 
 
-# ---------- rosters ----------
-
 def roster_path(full_id):
     return os.path.join(DATA_DIR, f"{full_id}.json")
 
@@ -165,7 +141,6 @@ def clean_entries(data):
 
 
 def read_roster(full_id):
-    """Returns the roster list, or None if missing or unreadable."""
     return read_json(roster_path(full_id), None)
 
 
@@ -178,7 +153,6 @@ def merge_window(existing, incoming, start, end):
 
 
 def plan_roster_window(full_id, data):
-    """Computes the merged roster and stats without writing. Raises RuntimeError if unreadable."""
     entries = clean_entries(data)
     dates = [(a.get('StartDate') or '')[:10] for a in entries if a.get('StartDate')]
     if not dates:
@@ -196,7 +170,6 @@ def plan_roster_window(full_id, data):
 
 
 def commit_roster_plans(plans):
-    """Writes all planned rosters under one lock. Called only after every plan validated."""
     with _file_lock:
         for p in plans:
             write_json(roster_path(p['full_id']), p['merged'])
@@ -206,7 +179,6 @@ def commit_roster_plans(plans):
 
 
 def save_roster_window(full_id, data):
-    """Single-roster save used by manual uploads."""
     plan = plan_roster_window(full_id, data)
     commit_roster_plans([plan])
     return {'window': [plan['start'], plan['end']],
@@ -216,8 +188,6 @@ def save_roster_window(full_id, data):
 def load_own_roster():
     return read_roster(get_own_full_id())
 
-
-# ---------- last fetch: full_id -> { "YYYY-MM": iso } ----------
 
 def record_fetch(full_id, month_key):
     with _meta_lock:
@@ -251,8 +221,6 @@ def format_acquired(full_id, month_key):
         return "Data acquired: unknown time"
 
 
-# ---------- month helpers ----------
-
 def month_key(year, month):
     return f"{year:04d}-{month:02d}"
 
@@ -271,8 +239,6 @@ def month_bounds(year, month):
     last = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
     return first, last
 
-
-# ---------- calendar transforms ----------
 
 def create_empty_month_data(year, month):
     first, last = month_bounds(year, month)
@@ -318,11 +284,8 @@ def build_flight_cell(a):
             stand = ''
         sched_dep = fd.get('ScheduledDepartureDate') or ''
         sched_arr = fd.get('ScheduledArrivalDate') or ''
-        # Digits only — this is what the calendar displays.
         flight_number = str(fd.get('CommercialFlightNumber') or '').strip()
-        # Key = holding + number. Never displayed, used only for join.
         flight_key = OWN_HOLDING + flight_number
-        # YYYY-MM-DD of the flight's scheduled departure date.
         departure_date = sched_dep[:10] if sched_dep else ((a.get('StartDateLocal') or '')[:10])
         return {
             'is_flight': True,
@@ -351,7 +314,6 @@ def build_flight_cell(a):
 
 
 def create_calendar_view_data(month_data):
-    """42 cells. None marks days outside the month; the template draws them as blank."""
     if not month_data:
         return []
     first_day = None
@@ -390,8 +352,6 @@ def create_calendar_view_data(month_data):
             cells.append(None)
     return cells
 
-
-# ---------- request queue ----------
 
 def expire_and_requeue_stale():
     now = now_local()
@@ -449,8 +409,6 @@ def close_request(request_id):
             job["status"] = "done"
 
 
-# ---------- Mac heartbeat ----------
-
 def mac_is_ready():
     with _mac_lock:
         if not MAC_STATE["ready"] or not MAC_STATE["last_seen"]:
@@ -461,8 +419,6 @@ def mac_is_ready():
             return False
         return (now_local() - last).total_seconds() < MAC_HEARTBEAT_TTL_SECONDS
 
-
-# ---------- crew names and input ----------
 
 def load_crew_names():
     try:
@@ -497,10 +453,7 @@ def read_json_input(file_field, text_field):
         return None, "Not valid JSON. Paste only the JSON part."
 
 
-# ---------- paired upload ----------
-
 def validate_pair(body):
-    """Checks both halves of a bookmarklet feed. Returns (errors, own, target)."""
     errors = []
     own = body.get('own') or {}
     target = body.get('target') or {}
@@ -531,7 +484,6 @@ def validate_pair(body):
 
 
 def save_pair(own, target):
-    """Plans both rosters first. Writes only if both plans succeed."""
     own_plan = plan_roster_window(own['crew_id'], own['data'])
     target_plan = plan_roster_window(target['crew_id'], target['data'])
     commit_roster_plans([own_plan, target_plan])
@@ -543,8 +495,6 @@ def save_pair(own, target):
             record_fetch(plan['full_id'], mk)
     return own_plan, target_plan
 
-
-# ========== ROUTES ==========
 
 @app.route('/')
 def index():
@@ -609,8 +559,6 @@ def check_trigger():
     return jsonify({"trigger": TRIGGER_STATE["refresh"]})
 
 
-# ---------- flight search trigger + capture ----------
-
 @app.route('/trigger_flight_search', methods=['POST', 'GET'])
 def trigger_flight_search():
     holding = (request.args.get('holding') or '').strip().upper()
@@ -618,7 +566,6 @@ def trigger_flight_search():
     dep_date = (request.args.get('departureflightDate') or '').strip()
     origin = (request.args.get('originAirportIATACode') or '').strip().upper()
 
-    # Legacy compatibility: accept ?flight=9204&date=...&origin=...
     if not number:
         legacy_number = (request.args.get('flight') or '').strip().upper()
         digits = ''.join(ch for ch in legacy_number if ch.isdigit())
@@ -641,6 +588,13 @@ def trigger_flight_search():
         FLIGHT_SEARCH_STATE["departureflightDate"] = dep_date
         FLIGHT_SEARCH_STATE["originAirportIATACode"] = origin
         FLIGHT_SEARCH_STATE["key"] = key
+        
+        # CLEAR OLD DATA so we know when the new data arrives
+        FLIGHT_DETAILS_STATE["details"] = None
+        FLIGHT_DETAILS_STATE["members"] = None
+        FLIGHT_DETAILS_STATE["flight"] = ""
+        FLIGHT_DETAILS_STATE["date"] = ""
+        FLIGHT_DETAILS_STATE["origin"] = ""
 
     logger.info(f"Flight trigger: key={key} date={dep_date} origin={origin}")
 
@@ -671,6 +625,13 @@ def trigger_manual_search():
         FLIGHT_SEARCH_STATE["departureflightDate"] = dep_date
         FLIGHT_SEARCH_STATE["originAirportIATACode"] = origin
         FLIGHT_SEARCH_STATE["key"] = key
+        
+        # CLEAR OLD DATA so we know when the new data arrives
+        FLIGHT_DETAILS_STATE["details"] = None
+        FLIGHT_DETAILS_STATE["members"] = None
+        FLIGHT_DETAILS_STATE["flight"] = ""
+        FLIGHT_DETAILS_STATE["date"] = ""
+        FLIGHT_DETAILS_STATE["origin"] = ""
 
     logger.info(f"Manual flight trigger: key={key} date={dep_date} origin={origin}")
 
@@ -717,7 +678,6 @@ def upload_flight_details():
         FLIGHT_DETAILS_STATE["flight"] = key
         FLIGHT_DETAILS_STATE["date"] = body.get("date", "")
         FLIGHT_DETAILS_STATE["origin"] = body.get("origin", "")
-        # Clear the trigger immediately so the bookmarklet stops re-processing this flight.
         if FLIGHT_SEARCH_STATE["key"] == key:
             for k in FLIGHT_SEARCH_STATE:
                 FLIGHT_SEARCH_STATE[k] = ""
@@ -772,7 +732,6 @@ def flight_details():
         local_date = snap_date
         origin_airport = snap_origin
 
-    # Only show data if it matches the requested flight
     details = snap_details if (flight_number and snap_flight == flight_number) else None
     members = snap_members if details else None
 
@@ -786,8 +745,6 @@ def flight_details():
         current_crew_id=get_own_full_id(),
     )
 
-
-# ---------- uploads ----------
 
 @app.route('/upload', methods=['GET', 'POST'])
 def upload():
@@ -882,8 +839,6 @@ def upload_scheduled():
     return redirect(url_for('calendar_view'))
 
 
-# ---------- request queue (Mac poller) ----------
-
 @app.route('/requests/pending')
 def requests_pending():
     expire_and_requeue_stale()
@@ -944,8 +899,6 @@ def requests_requeue(req_id):
         job["claimed_at"] = None
     return jsonify({"success": True})
 
-
-# ---------- calendar views ----------
 
 @app.route('/refresh')
 def refresh_month():
@@ -1113,8 +1066,6 @@ def minimal_view():
         next_url=url_for('minimal_view', crew=crew, year=next_y, month=next_m))
 
 
-# ---------- colleagues ----------
-
 @app.route('/colleague/<crew_id>')
 def read_colleague(crew_id):
     if not valid_id(crew_id):
@@ -1141,8 +1092,6 @@ def list_colleagues():
                  and valid_id(name[:-5]))
     return jsonify({'crew_ids': ids, 'own_crew_id': get_own_full_id()})
 
-
-# ---------- passengers ----------
 
 @app.route('/paxlist')
 def paxlist_page():

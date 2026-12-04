@@ -574,25 +574,33 @@
     document.addEventListener("DOMContentLoaded", function() {
         console.log("Koyeb: Sending TRIGGER_REFRESH to TripTrade bookmarklet...");
         
-        var iframe = document.createElement('iframe');
-        iframe.style.display = 'none';
-        iframe.src = 'https://mycrew.avianca.com/app/forms/trip-trade';
+        // Open a tiny invisible popup
+        var popup = window.open('https://mycrew.avianca.com/app/forms/trip-trade', 'TripTradePopup', 'width=100,height=100,left=0,top=0,resizable=no,scrollbars=no,status=no');
         
-        iframe.onload = function() {
+        if (!popup) {
+            console.warn("Popup blocked! Please allow popups for this site to trigger the bookmarklet.");
+            return;
+        }
+
+        // Wait 1.5 seconds for it to load, then send the message
+        setTimeout(function() {
             try {
-                iframe.contentWindow.postMessage('TRIGGER_REFRESH', 'https://mycrew.avianca.com');
+                popup.postMessage('TRIGGER_REFRESH', 'https://mycrew.avianca.com');
                 
+                // Show success banner
                 var banner = document.createElement('div');
                 banner.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#81c784;color:#111;padding:10px 20px;border-radius:5px;font-weight:bold;z-index:9999;box-shadow:0 4px 6px rgba(0,0,0,0.3);';
                 banner.textContent = '📡 Request sent to TripTrade bookmarklet';
                 document.body.appendChild(banner);
                 setTimeout(function() { banner.remove(); }, 3000);
+                
+                // Close the popup immediately
+                popup.close();
             } catch (e) {
                 console.error("Could not trigger bookmarklet:", e);
+                popup.close();
             }
-            setTimeout(function() { document.body.removeChild(iframe); }, 1000);
-        };
-        document.body.appendChild(iframe);
+        }, 1500);
     });
     </script>
     {% endif %}

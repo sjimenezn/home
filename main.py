@@ -197,7 +197,7 @@ def read_roster(full_id):
 
 
 def merge_window(existing, incoming, start, end):
-    kept = [a for a in clean_entries(existing)
+    kept = [a for a in flatten_assignments(existing)
             if not (start <= (a.get('StartDate') or '')[:10] <= end)]
     merged = kept + incoming
     merged.sort(key=lambda a: a.get('StartDate') or '')
@@ -279,7 +279,7 @@ def month_key(year, month):
 
 def month_has_data(assignments, year, month):
     want = month_key(year, month)
-    return any((a.get('StartDate') or '')[:7] == want for a in clean_entries(assignments))
+    return any((a.get('StartDate') or '')[:7] == want for a in flatten_assignments(assignments))
 
 
 def get_month_name(year, month):
@@ -364,8 +364,12 @@ def build_flight_cell(a):
     # Non-flight: prefer the human-readable description, fall back to code
     code = (a.get('ActivityCode') or '').strip()
     desc = (a.get('ActivityDesc') or '').strip()
-    label = desc or code or 'DUTY'
 
+    # No activity info at all -> nothing to show for this day (blank cell)
+    if not code and not desc:
+        return None
+
+    label = desc or code
     sched_start = a.get('ScheduledStartDateLocal') or a.get('StartDateLocal') or ''
     sched_end = a.get('ScheduledEndDateLocal') or a.get('EndDateLocal') or ''
     st = sched_start[11:16] if sched_start else ''
@@ -406,7 +410,9 @@ def create_calendar_view_data(month_data):
         assignments = []
         for day in by_date.get(ds, []):
             for a in clean_entries(day.get('AssignementList', [])):
-                assignments.append(build_flight_cell(a))
+                cell = build_flight_cell(a)
+                if cell is not None:
+                    assignments.append(cell)
         if assignments or cur.month == first_day.month:
             cells.append({
                 'date': ds,
@@ -839,16 +845,29 @@ def upload():
                 return jsonify({"success": False, "error": "Bad assignmentsCompleteRaw.crew_id"}), 400
             if not isinstance(ac.get('data'), list):
                 return jsonify({"success": False, "error": "assignmentsCompleteRaw.data must be a list"}), 400
+
             flat = flatten_assignments(ac['data'])
+
+            # keep the AC-only snapshot for debugging
             with _file_lock:
                 write_json(os.path.join(DATA_DIR, f"{ac_id}_ac.json"),
                            {"unique_id": str(ac.get('unique_id') or ''),
                             "saved_at": now_local().isoformat(),
                             "data": flat})
+
+            # Merge into the main roster store so /calendar reflects AC data
+            try:
+                result = save_roster_window(ac_id, flat)
+                logger.info(f"AC upload merged into roster for {ac_id}: {result}")
+            except (ValueError, RuntimeError) as e:
+                logger.error(f"AC upload merge failed for {ac_id}: {e}")
+                return jsonify({"success": False, "error": str(e)}), 500
+
             logger.info(f"Stored AC summary for {ac_id}: {len(flat)} assignments")
             record_upload("ac_raw", ac_id, flat,
                           extra={"unique_id": str(ac.get('unique_id') or '')})
-            return jsonify({"success": True, "stored": "assignmentsCompleteRaw", "count": len(flat)})
+            return jsonify({"success": True, "stored": "assignmentsCompleteRaw",
+                            "count": len(flat), "merged_total": result['total']})
 
         if 'own' in body and 'target' in body:
             errors, own, target = validate_pair(body)

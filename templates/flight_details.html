@@ -121,6 +121,22 @@
     </div>
 
     <script>
+        const initialFlight = "{{ flight_number or '' }}";
+        const initialDate = "{{ local_date or '' }}";
+        const initialOrigin = "{{ origin_airport or '' }}";
+        
+        let pollInterval = null;
+        let dataLoaded = false;
+
+        // Set today's date if the box is empty (when the page loads fresh)
+        if (!initialDate) {
+            const today = new Date();
+            const yyyy = today.getFullYear();
+            const mm = String(today.getMonth() + 1).padStart(2, '0');
+            const dd = String(today.getDate()).padStart(2, '0');
+            document.getElementById('departure_date').value = `${yyyy}-${mm}-${dd}`;
+        }
+
         // Intercept the manual search form submission
         document.getElementById('flightSearchForm').addEventListener('submit', function(e) {
             e.preventDefault();
@@ -166,13 +182,6 @@
             });
         });
 
-        const initialFlight = "{{ flight_number or '' }}";
-        const initialDate = "{{ local_date or '' }}";
-        const initialOrigin = "{{ origin_airport or '' }}";
-        
-        let pollInterval = null;
-        let dataLoaded = false;
-
         // If data is already on the page from Python, parse it immediately
         {% if details and members %}
             const preloadedDetails = {{ details|tojson|safe }};
@@ -192,7 +201,9 @@
 
         function checkForData() {
             if (dataLoaded) return;
-            fetch('/check_flight_status?flight=' + initialFlight + '&date=' + initialDate + '&origin=' + initialOrigin)
+            // We use the current input values to ensure we match the manual search or the URL search
+            const flight = "AV" + document.getElementById('flight_number').value.trim();
+            fetch('/check_flight_status?flight=' + flight + '&date=' + initialDate + '&origin=' + initialOrigin)
                 .then(r => r.json())
                 .then(j => {
                     if (j.success && j.details) {
@@ -206,8 +217,17 @@
                 }).catch(e => {});
         }
 
-        function clearFlightNumber() { document.getElementById('flight_number').value = ''; }
-        function clearOriginAirport() { document.getElementById('origin_airport').value = ''; }
+        function clearFlightNumber() { 
+            const el = document.getElementById('flight_number');
+            el.value = ''; 
+            el.focus();
+        }
+
+        function clearOriginAirport() { 
+            const el = document.getElementById('origin_airport');
+            el.value = ''; 
+            el.focus();
+        }
 
         function displayFlightDetails(flight) {
             const container = document.getElementById('flightDetails');

@@ -852,6 +852,11 @@ def upload():
                 logger.error(f"AC upload merge failed for {ac_id}: {e}")
                 return jsonify({"success": False, "error": str(e)}), 500
 
+            # NEW: bump last_fetch so /calendar polling sees fresh data
+            dates = [(a.get('StartDate') or '')[:10] for a in flat if a.get('StartDate')]
+            for mk in {d[:7] for d in dates}:
+                record_fetch(ac_id, mk)
+
             logger.info(f"Stored AC summary for {ac_id}: {len(flat)} assignments")
             record_upload("ac_raw", ac_id, flat,
                           extra={"unique_id": str(ac.get('unique_id') or '')})
@@ -1200,6 +1205,14 @@ def last_upload_raw():
         for k, v in snapshot.items()
     }
     return jsonify({"success": True, "kinds": list(snapshot.keys()), "summary": summary})
+
+
+@app.route('/last_fetch/<crew_id>/<mk>')
+def last_fetch_ts(crew_id, mk):
+    if not valid_id(crew_id):
+        return jsonify({"success": False, "error": "invalid crew id"}), 400
+    ts = last_fetch_iso(crew_id, mk)
+    return jsonify({"success": True, "ts": ts, "crew_id": crew_id, "month": mk})
 
 
 @app.route('/colleague/<crew_id>')

@@ -7,6 +7,12 @@ ID vocabulary:
   full_id   = the cedula typed into the page's input. Keys roster files, the dropdown, and state.
   unique_id = the internal ID from crewMemberUniqueId in the response. Stored in id_map.json.
 
+Flight-search key:
+  holding                 = "AV" (Avianca; constant in this app)
+  commercialFlightNumber  = digits only, e.g. "9204"
+  key                     = holding + commercialFlightNumber = "AV9204"  (join key, never displayed)
+  departureflightDate     = YYYY-MM-DD (flight's scheduled departure date, not the duty day)
+
 Paired upload (bookmarklet):
   {"own": {"crew_id": cedula, "unique_id": "32385184", "data": [...]},
    "target": {"crew_id": cedula, "unique_id": "...", "data": [...]}}
@@ -30,10 +36,12 @@ CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 
 DEFAULT_OWN_FULL_ID = "1032385184"
 OWN_UNIQUE_ID = "32385184"
+OWN_HOLDING = "AV"
 PENDING_TTL_MINUTES = 10
 CLAIM_TIMEOUT_MINUTES = 5
 RECENT_FETCH_MINUTES = 30
 MAC_HEARTBEAT_TTL_SECONDS = 30
+FLIGHT_TRIGGER_TTL_SECONDS = 45
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -46,13 +54,28 @@ RESERVED_NAMES = {"id_map", "last_fetch", "state"}
 PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
 TRIGGER_STATE = {"refresh": False}
-FLIGHT_SEARCH_STATE = {"flight": "", "date": "", "origin": ""}
-FLIGHT_DETAILS_STATE = {"details": None, "members": None, "flight": "", "date": "", "origin": ""}
+
+FLIGHT_SEARCH_STATE = {
+    "holding": "",
+    "commercialFlightNumber": "",
+    "departureflightDate": "",
+    "originAirportIATACode": "",
+    "key": "",
+}
+
+FLIGHT_DETAILS_STATE = {
+    "details": None,
+    "members": None,
+    "flight": "",
+    "date": "",
+    "origin": "",
+}
 
 _file_lock = threading.Lock()
 _meta_lock = threading.Lock()
 _pending_lock = threading.Lock()
 _mac_lock = threading.Lock()
+_flight_lock = threading.Lock()
 
 PENDING = {}
 MAC_STATE = {"ready": False, "url": "", "last_seen": None, "note": ""}
@@ -247,6 +270,8 @@ def month_bounds(year, month):
     first = datetime(year, month, 1)
     last = (datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)) - timedelta(days=1)
     return first, last
+
+
 # ---------- calendar transforms ----------
 
 def create_empty_month_data(year, month):
@@ -292,14 +317,24 @@ def build_flight_cell(a):
         if stand.lower() in ('null', 'none', 'undefined', 'nan'):
             stand = ''
         sched_dep = fd.get('ScheduledDepartureDate') or ''
+        sched_arr = fd.get('ScheduledArrivalDate') or ''
+        # Digits only — this is what the calendar displays.
+        flight_number = str(fd.get('CommercialFlightNumber') or '').strip()
+        # Key = holding + number. Never displayed, used only for join.
+        flight_key = OWN_HOLDING + flight_number
+        # YYYY-MM-DD of the flight's scheduled departure date.
+        departure_date = sched_dep[:10] if sched_dep else ((a.get('StartDateLocal') or '')[:10])
         return {
             'is_flight': True,
-            'flight_number': fd.get('CommercialFlightNumber', ''),
+            'flight_number': flight_number,
+            'holding': OWN_HOLDING,
+            'flight_key': flight_key,
             'origin': (fd.get('OriginAirportIATACode') or '').strip(),
             'destination': (fd.get('FinalAirportIATACode') or '').strip(),
             'departure_stand': stand,
             'departure_time': sched_dep[11:16] or 'N/A',
-            'arrival_time': (fd.get('ScheduledArrivalDate') or '')[11:16] or 'N/A',
+            'arrival_time': sched_arr[11:16] or 'N/A',
+            'departure_date': departure_date,
             'time_advanced': fd.get('TimeAdvanced', False),
             'time_delayed': fd.get('TimeDelayed', False),
             'aircraft_registration': (a.get('AircraftRegistrationNumber') or '').strip(),
@@ -525,6 +560,7 @@ def set_own():
     logger.info(f"Own cedula set to {cedula}")
     return redirect(url_for('calendar_view'))
 
+
 @app.route('/clear')
 def clear():
     full_id = request.args.get('crew', '').strip()
@@ -537,7 +573,8 @@ def clear():
         os.remove(path)
     logger.info(f"Cleared entire roster for {full_id}")
     return f"Removed roster for {full_id}"
-    
+
+
 @app.route('/mac/heartbeat', methods=['POST'])
 def mac_heartbeat():
     body = request.get_json(silent=True) or {}
@@ -572,18 +609,163 @@ def check_trigger():
     return jsonify({"trigger": TRIGGER_STATE["refresh"]})
 
 
+# ---------- flight search trigger + capture ----------
+
+@app.route('/trigger_flight_search', methods=['POST', 'GET'])
+def trigger_flight_search():
+    holding = (request.args.get('holding') or '').strip().upper()
+    number = (request.args.get('commercialFlightNumber') or '').strip().upper()
+    dep_date = (request.args.get('departureflightDate') or '').strip()
+    origin = (request.args.get('originAirportIATACode') or '').strip().upper()
+
+    # Legacy compatibility: accept ?flight=9204&date=...&origin=...
+    if not number:
+        legacy_number = (request.args.get('flight') or '').strip().upper()
+        # Accept "AV9204" or "9204" — strip any leading letters
+        digits = ''.join(ch for ch in legacy_number if ch.isdigit())
+        if digits:
+            number = digits
+            if not holding:
+                holding = ''.join(ch for ch in legacy_number if ch.isalpha()) or OWN_HOLDING
+    if not dep_date:
+        dep_date = (request.args.get('date') or '').strip()
+    if not origin:
+        origin = (request.args.get('origin') or '').strip().upper()
+    if not holding:
+        holding = OWN_HOLDING
+
+    key = holding + number
+
+    with _flight_lock:
+        FLIGHT_SEARCH_STATE["holding"] = holding
+        FLIGHT_SEARCH_STATE["commercialFlightNumber"] = number
+        FLIGHT_SEARCH_STATE["departureflightDate"] = dep_date
+        FLIGHT_SEARCH_STATE["originAirportIATACode"] = origin
+        FLIGHT_SEARCH_STATE["key"] = key
+
+    logger.info(f"Flight trigger: key={key} date={dep_date} origin={origin}")
+
+    def reset(expected_key):
+        time.sleep(FLIGHT_TRIGGER_TTL_SECONDS)
+        with _flight_lock:
+            if FLIGHT_SEARCH_STATE["key"] == expected_key:
+                for k in FLIGHT_SEARCH_STATE:
+                    FLIGHT_SEARCH_STATE[k] = ""
+    threading.Thread(target=reset, args=(key,), daemon=True).start()
+
+    return "Flight search triggered", 200
+
+
+@app.route('/check_flight_search', methods=['GET', 'OPTIONS'])
+def check_flight_search():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
+        return resp
+
+    with _flight_lock:
+        snap = dict(FLIGHT_SEARCH_STATE)
+    resp = jsonify(snap)
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+
+
+@app.route('/upload_flight_details', methods=['POST', 'OPTIONS'])
+def upload_flight_details():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        return resp
+
+    body = request.get_json(silent=True) or {}
+    key = str(body.get("flight") or "").strip().upper()
+    with _flight_lock:
+        FLIGHT_DETAILS_STATE["details"] = body.get("details")
+        FLIGHT_DETAILS_STATE["members"] = body.get("members")
+        FLIGHT_DETAILS_STATE["flight"] = key
+        FLIGHT_DETAILS_STATE["date"] = body.get("date", "")
+        FLIGHT_DETAILS_STATE["origin"] = body.get("origin", "")
+    logger.info(f"Stored flight details for {key} {body.get('date')}")
+
+    resp = jsonify({"success": True})
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+
+
+@app.route('/check_flight_status', methods=['GET', 'OPTIONS'])
+def check_flight_status():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        return resp
+
+    flight = (request.args.get('flight', '') or '').strip().upper()
+    with _flight_lock:
+        have_match = (
+            FLIGHT_DETAILS_STATE["details"] is not None
+            and FLIGHT_DETAILS_STATE["flight"] == flight
+        )
+        if have_match:
+            payload = {
+                "success": True,
+                "details": FLIGHT_DETAILS_STATE["details"],
+                "members": FLIGHT_DETAILS_STATE["members"],
+            }
+        else:
+            payload = {"success": False}
+    resp = jsonify(payload)
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+
+
+@app.route('/flight_details')
+def flight_details():
+    flight_number = (request.args.get('flight_number', '') or '').strip().upper()
+    local_date = (request.args.get('local_date', '') or '').strip()
+    origin_airport = (request.args.get('origin_airport', '') or '').strip().upper()
+
+    with _flight_lock:
+        snap_details = FLIGHT_DETAILS_STATE["details"]
+        snap_members = FLIGHT_DETAILS_STATE["members"]
+        snap_flight = FLIGHT_DETAILS_STATE["flight"]
+        snap_date = FLIGHT_DETAILS_STATE["date"]
+        snap_origin = FLIGHT_DETAILS_STATE["origin"]
+
+    if not flight_number and snap_details:
+        flight_number = snap_flight
+        local_date = snap_date
+        origin_airport = snap_origin
+
+    # Only show data if it matches the requested flight
+    details = snap_details if (flight_number and snap_flight == flight_number) else None
+    members = snap_members if details else None
+
+    return render_template(
+        'flight_details.html',
+        flight_number=flight_number,
+        local_date=local_date,
+        origin_airport=origin_airport,
+        details=details,
+        members=members,
+        current_crew_id=get_own_full_id(),
+    )
+
+
+# ---------- uploads ----------
+
 @app.route('/upload', methods=['GET', 'POST'])
 def upload():
     if request.method == 'GET':
         return render_template('upload.html')
 
-    # Bookmarklet paired feed: {"own": {...}, "target": {...}, "request_id": optional}
     if request.is_json:
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return jsonify({"success": False, "error": "Invalid JSON payload"}), 400
 
-        # Intercept AssignmentsComplete raw data so it doesn't corrupt the roster
         if 'assignmentsCompleteRaw' in body:
             ac = body['assignmentsCompleteRaw'] or {}
             ac_id = str(ac.get('crew_id') or '').strip()
@@ -591,19 +773,14 @@ def upload():
                 return jsonify({"success": False, "error": "Bad assignmentsCompleteRaw.crew_id"}), 400
             if not isinstance(ac.get('data'), list):
                 return jsonify({"success": False, "error": "assignmentsCompleteRaw.data must be a list"}), 400
-            
-            # Save to a separate file so it is safely stored, but never read by the calendar
             with _file_lock:
                 write_json(os.path.join(DATA_DIR, f"{ac_id}_ac.json"),
                            {"unique_id": str(ac.get('unique_id') or ''),
                             "saved_at": now_local().isoformat(),
                             "data": ac['data']})
             logger.info(f"Stored AC summary for {ac_id}: {len(ac['data'])} items")
-            
-            # We return success immediately so the bookmarklet doesn't log a 400 error
             return jsonify({"success": True, "stored": "assignmentsCompleteRaw", "count": len(ac['data'])})
 
-        # Standard pair upload
         if 'own' in body and 'target' in body:
             errors, own, target = validate_pair(body)
             if errors:
@@ -623,7 +800,6 @@ def upload():
                 },
             })
 
-        # Single-roster JSON (older bookmarklet or Mac poller)
         full_id = str(body.get('crew_id') or '').strip()
         unique_id = str(body.get('unique_id') or '').strip()
         data = body.get('data')
@@ -673,6 +849,8 @@ def upload_scheduled():
     return redirect(url_for('calendar_view'))
 
 
+# ---------- request queue (Mac poller) ----------
+
 @app.route('/requests/pending')
 def requests_pending():
     expire_and_requeue_stale()
@@ -721,26 +899,7 @@ def requests_complete(req_id):
         job["status"] = "error" if body.get("error") else "done"
     return jsonify({"success": True})
 
-@app.route('/check_flight_status', methods=['GET', 'OPTIONS'])
-def check_flight_status():
-    if request.method == 'OPTIONS':
-        resp = make_response("", 200)
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
-        
-    flight = request.args.get('flight', '')
-    if FLIGHT_DETAILS_STATE["details"] and FLIGHT_DETAILS_STATE["flight"] == flight:
-        resp = jsonify({
-            "success": True, 
-            "details": FLIGHT_DETAILS_STATE["details"],
-            "members": FLIGHT_DETAILS_STATE["members"]
-        })
-    else:
-        resp = jsonify({"success": False})
-        
-    resp.headers['Access-Control-Allow-Origin'] = '*'
-    return resp
-  
+
 @app.route('/requests/<req_id>/requeue', methods=['POST'])
 def requests_requeue(req_id):
     with _pending_lock:
@@ -752,6 +911,8 @@ def requests_requeue(req_id):
         job["claimed_at"] = None
     return jsonify({"success": True})
 
+
+# ---------- calendar views ----------
 
 @app.route('/refresh')
 def refresh_month():
@@ -771,10 +932,7 @@ def refresh_month():
     args = {'year': year, 'month': month}
     if crew is not None:
         args['crew'] = crew
-        
-    # Tell the page to trigger the bookmarklet
     args['trigger_bookmarklet'] = '1'
-
     return redirect(url_for('calendar_view', **args))
 
 
@@ -862,7 +1020,6 @@ def calendar_view():
     else:
         fetch_banner = f"Showing saved data for {get_month_name(year, month)}"
 
-    # Check if we need to trigger the bookmarklet
     trigger_bookmarklet = request.args.get('trigger_bookmarklet') == '1'
 
     html = render_template('calendar_view.html',
@@ -897,6 +1054,7 @@ def calendar_view():
     response.headers['Expires'] = '0'
     return response
 
+
 @app.route('/minimal')
 def minimal_view():
     now = now_local()
@@ -920,39 +1078,9 @@ def minimal_view():
         crew=crew,
         prev_url=url_for('minimal_view', crew=crew, year=prev_y, month=prev_m),
         next_url=url_for('minimal_view', crew=crew, year=next_y, month=next_m))
-        
-@app.route('/trigger_flight_search', methods=['POST', 'GET'])
-def trigger_flight_search():
-    flight = request.args.get('flight', '')
-    date = request.args.get('date', '')
-    origin = request.args.get('origin', '')
-    
-    FLIGHT_SEARCH_STATE["flight"] = flight
-    FLIGHT_SEARCH_STATE["date"] = date
-    FLIGHT_SEARCH_STATE["origin"] = origin
-    
-    def reset():
-        time.sleep(10)
-        FLIGHT_SEARCH_STATE["flight"] = ""
-        FLIGHT_SEARCH_STATE["date"] = ""
-        FLIGHT_SEARCH_STATE["origin"] = ""
-    
-    threading.Thread(target=reset, daemon=True).start()
-    return "Flight search triggered", 200
 
 
-@app.route('/check_flight_search', methods=['GET', 'OPTIONS'])
-def check_flight_search():
-    if request.method == 'OPTIONS':
-        resp = make_response("", 200)
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        resp.headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
-        return resp
-    
-    resp = jsonify(FLIGHT_SEARCH_STATE)
-    resp.headers['Access-Control-Allow-Origin'] = '*'
-    return resp
-
+# ---------- colleagues ----------
 
 @app.route('/colleague/<crew_id>')
 def read_colleague(crew_id):
@@ -981,52 +1109,14 @@ def list_colleagues():
     return jsonify({'crew_ids': ids, 'own_crew_id': get_own_full_id()})
 
 
+# ---------- passengers ----------
+
 @app.route('/paxlist')
 def paxlist_page():
     pretty = json.dumps(PAX_STATE["data"], indent=2, ensure_ascii=False) if PAX_STATE["data"] else None
     return render_template('passengers.html', pretty=pretty, crew_names=crew_names)
 
-@app.route('/upload_flight_details', methods=['POST', 'OPTIONS'])
-def upload_flight_details():
-    if request.method == 'OPTIONS':
-        resp = make_response("", 200)
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-        return resp
-    
-    body = request.get_json(silent=True) or {}
-    FLIGHT_DETAILS_STATE["details"] = body.get("details")
-    FLIGHT_DETAILS_STATE["members"] = body.get("members")
-    FLIGHT_DETAILS_STATE["flight"] = body.get("flight", "")
-    FLIGHT_DETAILS_STATE["date"] = body.get("date", "")
-    FLIGHT_DETAILS_STATE["origin"] = body.get("origin", "")
-    logger.info(f"Stored flight details for {body.get('flight')} {body.get('date')}")
-    
-    resp = jsonify({"success": True})
-    resp.headers['Access-Control-Allow-Origin'] = '*'
-    return resp
 
-
-@app.route('/flight_details')
-def flight_details():
-    flight_number = request.args.get('flight_number', '')
-    local_date = request.args.get('local_date', '')
-    origin_airport = request.args.get('origin_airport', '')
-    
-    # If no query, show whatever is currently stored
-    if not flight_number and FLIGHT_DETAILS_STATE["details"]:
-        flight_number = FLIGHT_DETAILS_STATE["flight"]
-        local_date = FLIGHT_DETAILS_STATE["date"]
-        origin_airport = FLIGHT_DETAILS_STATE["origin"]
-    
-    return render_template('flight_details.html',
-        flight_number=flight_number,
-        local_date=local_date,
-        origin_airport=origin_airport,
-        details=FLIGHT_DETAILS_STATE["details"],
-        members=FLIGHT_DETAILS_STATE["members"],
-    )
 @app.route('/paxlist/upload', methods=['POST'])
 def paxlist_upload():
     data, error = read_json_input('pax_file', 'pax_pasted')

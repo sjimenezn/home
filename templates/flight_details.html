@@ -219,65 +219,84 @@
                 return;
             }
 
-            // Fix: Force current flight to use FlighAssignement first
+            // ---- CURRENT FLIGHT ----
+            // Prefer FlighAssignement (from SearchFlight), then Flight, then root
             let fd = flight.FlighAssignement;
             if (!fd || !fd.CommercialFlightNumber) {
-                fd = flight.Flight || {};
+                fd = flight.Flight;
             }
-            
-            // Fix: Extract previous flight data robustly from possible nesting
-            let prev = flight.PreviousFlight || null;
-            let prevAirline = 'AV';
-            let prevNumber = '';
-            let prevOrigin = '';
-            let prevDestination = '';
-            let prevDate = '';
+            if (!fd || !fd.CommercialFlightNumber) {
+                fd = flight; // last-resort fallback
+            }
 
+            // ---- PREVIOUS FLIGHT ----
+            // Comes from the FlightDetails response, uses Prv_* prefixed keys.
+            const prev = flight.PreviousFlight || null;
+            let prevHtml = '';
             if (prev) {
-                // Sometimes the previous flight is nested inside a 'Flight' object
-                const prevData = prev.Flight || prev;
-                prevAirline = prevData.Airline || 'AV';
-                prevNumber = (prevData.CommercialFlightNumber || prevData.FlightNumber || '').replace(/[^0-9]/g, '');
-                prevOrigin = prevData.OriginAirportIATACode || '';
-                prevDestination = prevData.FinalAirportIATACode || '';
-                prevDate = (prevData.ScheduledDepartureDate || prevData.ScheduleDepartureDateLOCAL || '').slice(0, 10);
+                const pAirline = prev.Prv_airline || 'AV';
+                const pNumber  = String(prev.Prv_commercialFlightNumber || '').replace(/[^0-9]/g, '');
+                const pOrigin  = prev.Prv_departureAirportIATACode || '';
+                const pDest    = prev.Prv_arrivalAirportIATACode || '';
+                const pDate    = (prev.Prv_departureDateUTC || prev.Prv_departureDateLOCAL || '').slice(0, 10);
+
+                if (pNumber) {
+                    prevHtml = `
+                        <a href="#"
+                           onclick="event.preventDefault(); triggerPreviousFlight('${pNumber}', '${pDate}', '${pOrigin}');"
+                           style="color:#f0f0f0;font-weight:normal;font-size:0.8em;margin-right:15px;text-decoration:none;cursor:pointer;border-bottom:1px dashed #888;"
+                           title="Click to search this previous flight">
+                            Prev: ${pAirline}${pNumber} ${pOrigin} → ${pDest}
+                        </a>`;
+                } else {
+                    prevHtml = `<span style="color:#b8b8d0;font-weight:normal;font-size:0.8em;margin-right:15px;">Prev: ${pOrigin} → ${pDest}</span>`;
+                }
+            } else {
+                prevHtml = `<span style="color:#b8b8d0;font-weight:normal;font-size:0.8em;margin-right:15px;">No previous flight</span>`;
             }
 
-            const statusClass = flight.FlightStatusCode === 'ARR' ? 'status-arrived' : 
-                              flight.TimeDelayed ? 'status-delayed' : 'status-scheduled';
-            
+            // ---- STATUS / STANDS / TAIL ----
+            const statusClass = flight.FlightStatusCode === 'ARR' ? 'status-arrived' :
+                                flight.TimeDelayed ? 'status-delayed' : 'status-scheduled';
+
             const departureStand = flight.DepartureParkingStand || '';
             const departureTerminal = flight.DepartureTerminal || '';
             const arrivalStand = flight.ArrivalParkingStand || '';
-            
+
             let gateInfo = '';
             if (departureStand && departureTerminal) gateInfo = `GATE: ${departureStand} T: ${departureTerminal}`;
             else if (departureStand) gateInfo = `GATE: ${departureStand} T: -`;
             else if (departureTerminal) gateInfo = `GATE: - T: ${departureTerminal}`;
             else gateInfo = 'GATE: - T: -';
-            
+
             const fleet = flight.Fleet || '';
             const rawTail = (flight.AircraftRegistrationNumber || '').toString().trim();
             const invalidTail = !rawTail || ['null', 'none', 'undefined', 'nan', '-'].includes(rawTail.toLowerCase());
-            const tailNumberHtml = invalidTail ? '-' : `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
-            
+            const tailNumberHtml = invalidTail ? '-' :
+                `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
+
+            // ---- TIMES ----
             const scheduledDeparture = fd.ScheduleDepartureDateLOCAL || '';
-            const actualDeparture = fd.DepartureDateLOCAL || '';
-            const scheduledArrival = fd.ScheduleArrivalDateLOCAL || '';
-            const actualArrival = fd.ArrivalDateLOCAL || '';
-            
+            const actualDeparture    = fd.DepartureDateLOCAL || '';
+            const scheduledArrival   = fd.ScheduleArrivalDateLOCAL || '';
+            const actualArrival      = fd.ArrivalDateLOCAL || '';
+
             const scheduledDurationNum = parseFloat(fd.ScheduledDuration || 0);
-            const actualDurationNum = parseFloat(fd.Duration || 0);
-            
+            const actualDurationNum    = parseFloat(fd.Duration || 0);
+
             const scheduledDurationFormatted = formatDuration(scheduledDurationNum);
-            const actualDurationFormatted = formatDuration(actualDurationNum);
-            
+            const actualDurationFormatted    = formatDuration(actualDurationNum);
+
             const departureColor = getTimeColor(actualDeparture, scheduledDeparture);
-            const arrivalColor = getTimeColor(actualArrival, scheduledArrival);
-            
-            const scheduledTimeString = formatTime(scheduledDeparture) + ' - ' + formatTime(scheduledArrival) + ' <span style="color:#ffc107;display:inline;">' + scheduledDurationFormatted + '</span>';
-            const actualTimeString = '<span class="' + departureColor + '">' + formatTime(actualDeparture) + '</span> - <span class="' + arrivalColor + '">' + formatTime(actualArrival) + '</span> <span style="color:#ffc107;display:inline;">' + actualDurationFormatted + '</span>';
-            
+            const arrivalColor   = getTimeColor(actualArrival, scheduledArrival);
+
+            const scheduledTimeString = formatTime(scheduledDeparture) + ' - ' + formatTime(scheduledArrival) +
+                ' <span style="color:#ffc107;display:inline;">' + scheduledDurationFormatted + '</span>';
+            const actualTimeString = '<span class="' + departureColor + '">' + formatTime(actualDeparture) + '</span> - ' +
+                '<span class="' + arrivalColor + '">' + formatTime(actualArrival) + '</span> ' +
+                '<span style="color:#ffc107;display:inline;">' + actualDurationFormatted + '</span>';
+
+            // ---- DELAYS ----
             const hasDelayInfo = flight.Delays && flight.Delays.length > 0;
             let totalDelayMinutes = 0;
             if (hasDelayInfo) {
@@ -288,20 +307,6 @@
             }
             const delayCountTxt = hasDelayInfo && flight.Delays.length > 1 ? ` (${flight.Delays.length})` : '';
             const delayTotalTxt = totalDelayMinutes > 0 ? ` • ${totalDelayMinutes} min` : '';
-            
-            let prevFlightHtml = '';
-            if (prev && prevNumber) {
-                prevFlightHtml = `
-                    <a href="#" 
-                       onclick="event.preventDefault(); triggerPreviousFlight('${prevNumber}', '${prevDate}', '${prevOrigin}');"
-                       style="color: #f0f0f0; font-weight: normal; font-size: 0.8em; margin-right: 15px; text-decoration: none; cursor: pointer; border-bottom: 1px dashed #888;"
-                       title="Click to search this previous flight">
-                        Prev: ${prevAirline}${prevNumber} ${prevOrigin} → ${prevDestination}
-                    </a>
-                `;
-            } else {
-                prevFlightHtml = `<span style="color: #b8b8d0; font-weight: normal; font-size: 0.8em; margin-right: 15px;">No previous flight</span>`;
-            }
 
             const html = `
                 <div class="flight-header">
@@ -320,15 +325,15 @@
                             <div class="fleet-type">${fleet}</div>
                         </div>
                     </div>
-                    
+
                     <div class="route-line">
                         ${departureStand ? `<span style="color: #ffc107;">(${departureStand})</span>` : ''}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
                         ${fd.OriginAirportIATACode || '-'} → ${fd.FinalAirportIATACode || '-'}
                         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${arrivalStand ? `<span style="color: #ffc107;">(${arrivalStand})</span>` : ''}
                     </div>
-                    
+
                     <div style="text-align: center; margin: 5px 0 10px 0;">
-                        ${prevFlightHtml}
+                        ${prevHtml}
                     </div>
 
                     <div class="time-comparison">
@@ -415,7 +420,7 @@
             if (!crewData) return;
             const members = Array.isArray(crewData) ? crewData : crewData.MembersTeamFlight;
             if (!members || members.length === 0) return;
-            
+
             const crewSection = document.getElementById('crewSection');
             let html = `<div class="section-title">Crew Members</div><div class="crew-list">`;
             members.forEach((member, index) => {
@@ -427,7 +432,7 @@
                 const roleText = flightRole ? ` ${flightRole}` : '';
                 const crewId = member.CrewMemberUniqueId || '-';
                 const crewIdDisplay = crewId !== '-' ? `<a href="#" onclick="setCrewIdAndNavigate('${crewId}')" style="color: #ffc107; text-decoration: none; cursor: pointer;">${crewId}</a>` : '-';
-                
+
                 html += `
                     <div class="crew-member" onclick="toggleCrewDetails(${index})">
                         <div class="crew-name">${member.Names || ''} ${member.LastName || ''}</div>

@@ -1,254 +1,398 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <title>Flight Details</title>
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="viewport" content="width=1080, initial-scale=0.35, maximum-scale=0.35, minimum-scale=0.35, user-scalable=no">
-    <meta http-equiv="refresh" content="15">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FLIGHT SEARCH</title>
     <style>
-        * { box-sizing: border-box; }
-        html, body {
-            height: 100%; overflow-x: visible; margin: 0; padding: 0;
-            background: #000000; color: #f0f0f0; font-family: Arial, sans-serif;
-        }
-        .container {
-            width: 1080px; min-width: 1080px; max-width: 1080px;
-            margin: 0 auto; background: #000000; padding: 20px;
-            min-height: 100vh;
-        }
-        .header { text-align: left; margin: 0; margin-bottom: 10px; padding: 10px; }
-        .nav-buttons { display: flex; align-items: center; width: 100%; margin: 8px 0; }
-        .nav-side { flex: 1; display: flex; justify-content: center; align-items: center; }
-        .nav-center { flex: none; text-align: center; }
-        .nav-button {
-            background: #3a3a3a; color: #f0f0f0; padding: 6px 12px; border: none;
-            border-radius: 4px; cursor: pointer; margin: 0 3px; text-decoration: none;
-            display: inline-block; font-size: 0.99em;
-        }
-        .nav-button:hover { background: #4a4a4a; }
-        h1 { color: #ffc107; font-size: 1.6em; margin: 0 0 5px 0; text-align: center; }
-        .subtitle { color: #888; text-align: center; margin-bottom: 20px; font-size: 1em; }
-        .waiting {
-            background: #1e1e1e; padding: 40px; border-radius: 5px; text-align: center;
-            border-left: 4px solid #ffc107; margin: 20px 0;
-        }
-        .waiting h2 { color: #ffc107; margin: 0 0 15px 0; font-size: 1.3em; }
-        .waiting p { color: #ccc; margin: 8px 0; }
-        .spinner {
-            display: inline-block; width: 20px; height: 20px;
-            border: 3px solid #ffc107; border-top-color: transparent; border-radius: 50%;
-            animation: spin 1s linear infinite; margin-right: 10px; vertical-align: middle;
-        }
-        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-        .section {
-            background: #1e1e1e; padding: 15px; border-radius: 5px; margin: 15px 0;
-            border-left: 4px solid #ffc107;
-        }
-        .section h2 { color: #ffc107; margin: 0 0 15px 0; font-size: 1.2em; }
-        .row {
-            display: flex; justify-content: space-between; padding: 8px 0;
-            border-bottom: 1px solid #333; font-size: 1em;
-        }
-        .row:last-child { border-bottom: none; }
-        .label { color: #888; font-weight: bold; }
-        .value { color: #f0f0f0; }
-        .value.good { color: #81c784; }
-        .value.warn { color: #ffc107; }
-        .value.bad { color: #e57373; }
-        .route-badge {
-            display: inline-block; background: #3a3a3a; color: #ffc107;
-            padding: 5px 12px; border-radius: 5px; font-weight: bold;
-            font-size: 1.1em; margin: 5px;
-        }
-        .arrow { color: #ffc107; font-size: 1.2em; margin: 0 8px; vertical-align: middle; }
-        .mels { background: #3a2a2a; padding: 10px; border-radius: 5px; border-left: 4px solid #e57373; margin-top: 10px; }
-        .mels .mel-item { color: #e57373; font-size: 0.9em; padding: 4px 0; }
-        .prev-flight { background: #2a2a3a; padding: 10px; border-radius: 5px; border-left: 4px solid #90caf9; margin-top: 10px; }
-        .prev-flight .label { color: #90caf9; }
-        .info-box { background: #3a3a3a; padding: 15px; border-radius: 5px; margin: 15px 0; text-align: center; }
-        .back-btn {
-            display: inline-block; background: #555; color: #f0f0f0;
-            padding: 8px 16px; border-radius: 5px; text-decoration: none;
-            margin: 10px 5px; font-weight: bold; border: none; cursor: pointer; font-size: 1em;
-        }
-        .back-btn:hover { background: #666; }
-
-        /* Your original collapsible card styles */
-        .crew-info {
-            background: #2a2a2a; padding: 12px; border-radius: 5px; margin: 10px 0;
-            border-left: 4px solid #4fc3f7;
-        }
-        .crew-info .crew-name { color: #ffc107; font-size: 1.15em; font-weight: bold; margin-bottom: 4px; }
-        .crew-info .crew-position { color: #4fc3f7; font-size: 0.95em; }
-        .detail-toggle {
-            background: #3a3a3a; color: #f0f0f0; border: none; border-radius: 4px;
-            padding: 6px 12px; cursor: pointer; font-size: 0.9em; margin-top: 10px;
-            font-weight: bold;
-        }
-        .detail-toggle:hover { background: #4a4a4a; }
-        .crew-details {
-            display: none; margin-top: 10px; padding-top: 10px;
-            border-top: 1px solid #444; color: #ddd; font-size: 0.9em;
-        }
-        .crew-details.open { display: block; }
-        .crew-details .row { padding: 6px 0; }
-        .crew-details .label { color: #888; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: Arial; margin: 10px; background: #121212; color: #f0f0f0; font-size: 16px; }
+        .container { max-width: 600px; margin: 10px auto; background: #2a2a2a; padding: 15px; border-radius: 8px; border: 1px solid #444; }
+        .header { text-align: center; margin-bottom: 15px; }
+        .nav-buttons { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 1px; background: #444; border-radius: 8px; overflow: hidden; margin: 10px 0; }
+        .nav-button { padding: 12px 5px; background: #3a3a3a; color: #f0f0f0; text-decoration: none; text-align: center; }
+        .nav-button.active { background: #f0f0f0; color: #121212; }
+        .input-group { margin-bottom: 15px; }
+        .input-group label { display: block; margin-bottom: 5px; font-weight: 600; }
+        .input-row { display: flex; gap: 10px; align-items: flex-end; }
+        .short-input { width: 80px; text-align: center; padding: 12px; font-size: 16px; background: #1e1e1e; border: 1px solid #555; border-radius: 5px; color: #fff; }
+        .date-input { flex: 1; padding: 12px; font-size: 16px; background: #1e1e1e; border: 1px solid #555; border-radius: 5px; color: #fff; }
+        .button { padding: 12px; border: none; border-radius: 5px; font-size: 16px; height: 45px; cursor: pointer; }
+        .clear-btn { background: #4a4a4a; color: #f0f0f0; width: 70px; flex-shrink: 0; }
+        .search-btn { background: #555; color: #fff; flex: 1; }
+        .loading, .error-message, .success-message { text-align: center; padding: 10px; margin: 10px 0; border-radius: 4px; }
+        .loading { color: #ffc107; }
+        .error-message { background: #5a3a3a; color: #f8d7da; }
+        .success-message { background: #2e4b2e; color: #d4edda; }
+        .hidden { display: none; }
+        
+        .flight-header { margin-bottom: 0; padding-bottom: 0; }
+        .flight-number-line { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+        .flight-info { flex: 1; }
+        .flight-number { font-size: 1.8em; font-weight: bold; color: #ffc107; margin-bottom: 5px; }
+        .flight-details { font-size: 0.9em; color: #b8b8d0; }
+        .flight-status-center { text-align: center; flex: 1; display: flex; flex-direction: column; align-items: center; }
+        .flight-status { padding: 4px 8px; border-radius: 12px; font-size: 0.8em; display: inline-block; margin-top: 5px; }
+        .status-arrived { background: #2e7d32; }
+        .status-scheduled { background: #1976d2; }
+        .status-delayed { background: #d32f2f; }
+        .tail-info { text-align: right; flex: 1; }
+        .tail-number { font-size: 1.8em; color: #4fc3f7; font-weight: bold; margin-bottom: 5px; }
+        .tail-number a { color: inherit; text-decoration: none; }
+        .tail-number a:hover { text-decoration: underline; }
+        .fleet-type { font-size: 1.1em; color: #ffffff; font-weight: bold; }
+        .gate-info { font-size: 1.1em; color: #ffffff; font-weight: bold; margin-bottom: 5px; }
+        .route-line { font-size: 1.2em; font-weight: bold; text-align: center; margin: 10px 0; }
+        .time-comparison { text-align: center; margin: 10px 0; }
+        .time-line { display: flex; justify-content: center; align-items: center; margin-bottom: 3px; font-size: 0.9em; white-space: nowrap; }
+        .time-label { width: 80px; color: #b8b8d0; text-align: right; margin-right: 10px; }
+        .time-value { text-align: left; width: 180px; white-space: nowrap; }
+        .time-early { color: #81c784; }
+        .time-late { color: #f44336; }
+        
+        .delay-section { margin: 0; }
+        .delay-title { color: #ffffff; margin: 10px 0 5px 0; font-size: 0.8em; border-bottom: 1px solid #444; padding-bottom: 4px; font-weight: 600; cursor: pointer; }
+        .delay-title:hover { color: #ffc107; }
+        .delay-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid #444; font-size: 0.8em; color: #b8b8d0; display: none; }
+        .delay-detail-item { display: flex; justify-content: space-between; margin-bottom: 2px; }
+        .delay-group { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #333; }
+        .delay-group:last-child { border-bottom: none; margin-bottom: 0; }
+        
+        .previous-flight-section { margin: 0; }
+        .section-title { color: #f0f0f0; margin: 10px 0 8px 0; font-size: 0.9em; border-bottom: 1px solid #444; padding-bottom: 4px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+        
+        .crew-list { display: grid; grid-template-columns: 1fr; gap: 5px; margin: 10px 0; }
+        .crew-member { background: #2a2a2a; padding: 8px; border-radius: 4px; border: 1px solid #444; cursor: pointer; }
+        .crew-member.expanded { background: #3a3a3a; }
+        .crew-name { font-weight: 600; font-size: 0.64em; }
+        .crew-position { color: #ffc107; font-size: 0.576em; }
+        .crew-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid #444; font-size: 0.512em; color: #b8b8d0; display: none; }
+        .crew-detail-item { display: flex; justify-content: space-between; margin-bottom: 2px; }
+        .crew-email { color: #90caf9; word-break: break-all; margin-top: 4px; font-size: 0.512em; }
+        
+        .mel-list { list-style: none; margin: 10px 0; }
+        .mel-item { background: #5a3a3a; border: 1px solid #7a3a3a; border-radius: 3px; padding: 8px; margin-bottom: 6px; }
+        .mel-code { font-weight: 600; color: #ffab91; font-size: 0.8em; }
+        .mel-desc { color: #ffab91; font-size: 0.75em; }
     </style>
 </head>
 <body>
     <div class="container">
         <div class="header">
-            <div class="nav-buttons">
-                <div class="nav-side"></div>
-                <div class="nav-center">
-                    <a href="/calendar" class="nav-button">← Calendar View</a>
-                </div>
-                <div class="nav-side"></div>
+            <h1>FLIGHT SEARCH</h1>
+            <div style="background: #3a3a3a; padding: 8px; border-radius: 4px; margin: 10px 0;">
+                <strong>Crew ID:</strong> {{ current_crew_id or '1032385184' }}
             </div>
         </div>
 
-        <h1>✈️ Flight {{ flight_number or 'Details' }}</h1>
-        {% if local_date or origin_airport %}
-        <div class="subtitle">{{ local_date }}{% if origin_airport %} · {{ origin_airport }}{% endif %}</div>
-        {% endif %}
+        <div class="nav-buttons">
+            <a href="/" class="nav-button">📋</a>
+            <a href="/calendar" class="nav-button">📅</a>
+            <a href="/pdf" class="nav-button">📄</a>
+            <a href="/flight_details" class="nav-button active">🔍</a>
+        </div>
 
-        {% if not details and not members %}
-            <div class="waiting">
-                <h2><span class="spinner"></span>Waiting for bookmarklet data...</h2>
-                <p>Flight: <strong>{{ flight_number or '(unknown)' }}</strong></p>
-                <p>Date: <strong>{{ local_date or '(unknown)' }}</strong></p>
-                <p>Origin: <strong>{{ origin_airport or '(unknown)' }}</strong></p>
-                <p style="margin-top: 20px; color: #888; font-size: 0.9em;">
-                    Make sure the Flight Search bookmarklet is active on TripTrade.
-                    This page auto-refreshes every 15 seconds.
-                </p>
-            </div>
-        {% else %}
-
-            {% if details %}
-            <div class="section">
-                <h2>Flight Information</h2>
-                {% if details.Flight %}
-                <div style="text-align: center; margin-bottom: 15px;">
-                    <span class="route-badge">{{ details.Flight.OriginAirportIATACode }}</span>
-                    <span class="arrow">→</span>
-                    <span class="route-badge">{{ details.Flight.FinalAirportIATACode }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Flight Number:</span>
-                    <span class="value">{{ details.Flight.CommercialFlightNumber }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Operational Number:</span>
-                    <span class="value">{{ details.Flight.OperationalNumber }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Scheduled Departure:</span>
-                    <span class="value">{{ details.Flight.ScheduleDepartureDateLOCAL }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Scheduled Arrival:</span>
-                    <span class="value">{{ details.Flight.ScheduleArrivalDateLOCAL }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Duration:</span>
-                    <span class="value">{{ details.Flight.Duration }} min</span>
-                </div>
-                {% endif %}
-                <div class="row">
-                    <span class="label">Aircraft:</span>
-                    <span class="value">{{ details.AircraftRegistrationNumber or 'N/A' }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Fleet:</span>
-                    <span class="value">{{ details.Fleet or 'N/A' }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Status:</span>
-                    <span class="value {% if details.FlightStatusCode == 'SKD' %}good{% else %}warn{% endif %}">
-                        {{ details.FlightStatus or 'N/A' }} ({{ details.FlightStatusCode or 'N/A' }})
-                    </span>
-                </div>
-                <div class="row">
-                    <span class="label">Departure Terminal:</span>
-                    <span class="value">{{ details.DepartureTerminal or 'N/A' }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Departure Gate:</span>
-                    <span class="value">{{ details.DepartureGate or 'N/A' }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Arrival Terminal:</span>
-                    <span class="value">{{ details.ArrivalTerminal or 'N/A' }}</span>
-                </div>
-                <div class="row">
-                    <span class="label">Arrival Gate:</span>
-                    <span class="value">{{ details.ArrivalGate or 'N/A' }}</span>
-                </div>
-
-                {% if details.MELs and details.MELs|length > 0 %}
-                <div class="mels">
-                    <strong style="color: #e57373;">⚠️ MELs ({{ details.MELs|length }}):</strong>
-                    {% for mel in details.MELs %}
-                    <div class="mel-item">
-                        <strong>{{ mel.MELCode }}:</strong> {{ mel.MELDesc }}
-                        {% if mel.MELComment %}<br><em>{{ mel.MELComment }}</em>{% endif %}
-                    </div>
-                    {% endfor %}
-                </div>
-                {% endif %}
-
-                {% if details.PreviousFlight %}
-                <div class="prev-flight">
-                    <strong class="label">Previous Flight:</strong>
-                    {{ details.PreviousFlight.Prv_airline }}{{ details.PreviousFlight.Prv_commercialFlightNumber }}
-                    ({{ details.PreviousFlight.Prv_departureAirportIATACode }} → {{ details.PreviousFlight.Prv_arrivalAirportIATACode }})
-                    · {{ details.PreviousFlight.Prv_departureDateLOCAL }}
-                </div>
-                {% endif %}
-            </div>
-            {% endif %}
-
-            {% if members %}
-            <div class="section">
-                <h2>👥 Crew Members ({{ members|length }})</h2>
-                {% for m in members %}
-                <div class="crew-info">
-                    <div class="crew-name">{{ m.Names }} {{ m.LastName }}</div>
-                    <div class="crew-position">{{ m.Position }} · {{ m.FlightRole or m.Position }}</div>
-                    <button class="detail-toggle" onclick="toggleDetails(this)">Show Details ▾</button>
-                    <div class="crew-details">
-                        {% if m.Profile %}
-                        {% if m.Profile.IdentityNumber %}<div class="row"><span class="label">ID:</span><span class="value">{{ m.Profile.IdentityNumber }}</span></div>{% endif %}
-                        {% if m.Profile.Base %}<div class="row"><span class="label">Base:</span><span class="value">{{ m.Profile.Base }}</span></div>{% endif %}
-                        {% if m.Profile.RawFleet %}<div class="row"><span class="label">Fleet:</span><span class="value">{{ m.Profile.RawFleet }}</span></div>{% endif %}
-                        {% if m.Profile.Position %}<div class="row"><span class="label">Position:</span><span class="value">{{ m.Profile.Position }}</span></div>{% endif %}
-                        {% if m.Profile.CorporateEmail %}<div class="row"><span class="label">Email:</span><span class="value">{{ m.Profile.CorporateEmail }}</span></div>{% endif %}
-                        {% if m.Profile.TelephoneNumber %}<div class="row"><span class="label">Phone:</span><span class="value">{{ m.Profile.TelephoneNumber }}</span></div>{% endif %}
-                        {% if m.Profile.CrewLockerNumber %}<div class="row"><span class="label">Locker:</span><span class="value">{{ m.Profile.CrewLockerNumber }}</span></div>{% endif %}
-                        {% if m.Profile.CrewContractDueDate %}<div class="row"><span class="label">Contract Due:</span><span class="value">{{ m.Profile.CrewContractDueDate[:10] }}</span></div>{% endif %}
-                        {% endif %}
-                        <div class="row"><span class="label">CheckUp:</span><span class="value {% if m.EnableCheckUp %}warn{% else %}good{% endif %}">{{ 'Yes' if m.EnableCheckUp else 'No' }}</span></div>
+        <div>
+            <form id="flightSearchForm" onsubmit="return false;">
+                <div class="input-group">
+                    <label>Flight Number *</label>
+                    <div class="input-row">
+                        <input type="text" id="flight_number" class="short-input" required placeholder="210" maxlength="4" value="{{ flight_number or '' }}">
+                        <button type="button" class="button clear-btn" onclick="clearFlightNumber()">Clear</button>
+                        <input type="date" id="departure_date" class="date-input" required value="{{ local_date or '' }}">
                     </div>
                 </div>
-                {% endfor %}
+                <div class="input-group">
+                    <label>Origin *</label>
+                    <div class="input-row">
+                        <input type="text" id="origin_airport" class="short-input" required value="{{ origin_airport or 'BOG' }}" maxlength="3">
+                        <button type="button" class="button clear-btn" onclick="clearOriginAirport()">Clear</button>
+                        <button type="submit" class="button search-btn" id="searchBtn">Search</button>
+                    </div>
+                </div>
+            </form>
+
+            <div id="loading" class="loading hidden">Waiting for bookmarklet data...</div>
+            <div id="resultsSection" class="hidden">
+                <div id="flightDetails"></div>
             </div>
-            {% endif %}
-
-        {% endif %}
-
-        <div class="info-box">
-            <a href="javascript:window.close()" class="back-btn">✕ Close</a>
-            <a href="/calendar" class="back-btn">← Back to Calendar</a>
+            <div id="errorMessage" class="error-message hidden"></div>
         </div>
     </div>
 
     <script>
-    function toggleDetails(btn) {
-        var details = btn.nextElementSibling;
-        var isOpen = details.classList.toggle('open');
-        btn.textContent = isOpen ? 'Hide Details ▴' : 'Show Details ▾';
-    }
+        const initialFlight = "{{ flight_number or '' }}";
+        const initialDate = "{{ local_date or '' }}";
+        const initialOrigin = "{{ origin_airport or '' }}";
+        
+        let pollInterval = null;
+        let dataLoaded = false;
+
+        // If data is already on the page from Python, parse it immediately
+        {% if details and members %}
+            const preloadedDetails = {{ details|tojson|safe }};
+            const preloadedMembers = {{ members|tojson|safe }};
+            dataLoaded = true;
+            document.getElementById('loading').classList.add('hidden');
+            displayFlightDetails(preloadedDetails);
+            displayCrewMembers(preloadedMembers);
+            document.getElementById('resultsSection').classList.remove('hidden');
+        {% else %}
+            // Otherwise, poll the backend every 3 seconds to check if the bookmarklet uploaded it
+            if (initialFlight) {
+                document.getElementById('loading').classList.remove('hidden');
+                pollInterval = setInterval(checkForData, 3000);
+            }
+        {% endif %}
+
+        function checkForData() {
+            if (dataLoaded) return;
+            fetch('/check_flight_status?flight=' + initialFlight + '&date=' + initialDate + '&origin=' + initialOrigin)
+                .then(r => r.json())
+                .then(j => {
+                    if (j.success && j.details) {
+                        dataLoaded = true;
+                        clearInterval(pollInterval);
+                        document.getElementById('loading').classList.add('hidden');
+                        displayFlightDetails(j.details);
+                        if (j.members) displayCrewMembers(j.members);
+                        document.getElementById('resultsSection').classList.remove('hidden');
+                    }
+                }).catch(e => {});
+        }
+
+        function clearFlightNumber() { document.getElementById('flight_number').value = ''; }
+        function clearOriginAirport() { document.getElementById('origin_airport').value = ''; }
+
+        function displayFlightDetails(flight) {
+            const container = document.getElementById('flightDetails');
+            const statusClass = flight.FlightStatusCode === 'ARR' ? 'status-arrived' : 
+                              flight.TimeDelayed ? 'status-delayed' : 'status-scheduled';
+            
+            const departureStand = flight.DepartureParkingStand || '';
+            const departureTerminal = flight.DepartureTerminal || '';
+            const arrivalStand = flight.ArrivalParkingStand || '';
+            
+            let gateInfo = '';
+            if (departureStand && departureTerminal) gateInfo = `GATE: ${departureStand} T: ${departureTerminal}`;
+            else if (departureStand) gateInfo = `GATE: ${departureStand} T: -`;
+            else if (departureTerminal) gateInfo = `GATE: - T: ${departureTerminal}`;
+            else gateInfo = 'GATE: - T: -';
+            
+            const fleet = flight.Fleet || '';
+            const rawTail = (flight.AircraftRegistrationNumber || '').toString().trim();
+            const invalidTail = !rawTail || ['null', 'none', 'undefined', 'nan', '-'].includes(rawTail.toLowerCase());
+            const tailNumberHtml = invalidTail ? '-' : `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
+            
+            const scheduledDeparture = flight.Flight?.ScheduleDepartureDateLOCAL;
+            const actualDeparture = flight.Flight?.DepartureDateLOCAL;
+            const scheduledArrival = flight.Flight?.ScheduleArrivalDateLOCAL;
+            const actualArrival = flight.Flight?.ArrivalDateLOCAL;
+            
+            const scheduledDurationNum = parseFloat(flight.Flight?.ScheduledDuration || 0);
+            const actualDurationNum = parseFloat(flight.Flight?.Duration || 0);
+            
+            const scheduledDurationFormatted = formatDuration(scheduledDurationNum);
+            const actualDurationFormatted = formatDuration(actualDurationNum);
+            
+            const departureColor = getTimeColor(actualDeparture, scheduledDeparture);
+            const arrivalColor = getTimeColor(actualArrival, scheduledArrival);
+            
+            const scheduledTimeString = formatTime(scheduledDeparture) + ' - ' + formatTime(scheduledArrival) + ' <span style="color:#ffc107;display:inline;">' + scheduledDurationFormatted + '</span>';
+            const actualTimeString = '<span class="' + departureColor + '">' + formatTime(actualDeparture) + '</span> - <span class="' + arrivalColor + '">' + formatTime(actualArrival) + '</span> <span style="color:#ffc107;display:inline;">' + actualDurationFormatted + '</span>';
+            
+            const hasDelayInfo = flight.Delays && flight.Delays.length > 0;
+            let totalDelayMinutes = 0;
+            if (hasDelayInfo) {
+                for (let i = 0; i < flight.Delays.length; i++) {
+                    const v = parseFloat(flight.Delays[i].DelayTime);
+                    if (!isNaN(v)) totalDelayMinutes += v;
+                }
+            }
+            const delayCountTxt = hasDelayInfo && flight.Delays.length > 1 ? ` (${flight.Delays.length})` : '';
+            const delayTotalTxt = totalDelayMinutes > 0 ? ` • ${totalDelayMinutes} min` : '';
+            
+            const html = `
+                <div class="flight-header">
+                    <div class="flight-number-line">
+                        <div class="flight-info">
+                            <div class="flight-number" id="flightNumberTop">
+                                ${flight.Flight?.Airline || 'AV'}${flight.Flight?.CommercialFlightNumber || '-'}
+                            </div>
+                            <div class="flight-details">${gateInfo ? `<div class="gate-info">${gateInfo}</div>` : ''}</div>
+                        </div>
+                        <div class="flight-status-center">
+                            <div class="flight-status ${statusClass}">${flight.FlightStatus || 'Unknown'}</div>
+                        </div>
+                        <div class="tail-info">
+                            <div class="tail-number">${tailNumberHtml}</div>
+                            <div class="fleet-type">${fleet}</div>
+                        </div>
+                    </div>
+                    
+                    <div class="route-line">
+                        ${departureStand ? `<span style="color: #ffc107;">(${departureStand})</span>` : ''}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${flight.Flight?.OriginAirportIATACode || '-'} → ${flight.Flight?.FinalAirportIATACode || '-'}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${arrivalStand ? `<span style="color: #ffc107;">(${arrivalStand})</span>` : ''}
+                    </div>
+                    
+                    <div class="time-comparison">
+                        <div class="time-line">
+                            <span class="time-label">Scheduled:</span>
+                            <span class="time-value">${scheduledTimeString}</span>
+                        </div>
+                        <div class="time-line">
+                            <span class="time-label">Actual:</span>
+                            <span class="time-value">${actualTimeString}</span>
+                        </div>
+                    </div>
+
+                    ${hasDelayInfo ? `
+                    <div class="delay-section">
+                        <div class="delay-title" onclick="toggleDelayDetails()">
+                            DELAY INFO${delayCountTxt}${delayTotalTxt}
+                        </div>
+                        <div class="delay-details" id="delayDetails">
+                            ${flight.Delays.map((delay, index) => `
+                                <div class="delay-group">
+                                    ${delay.DelayCode ? `<div class="delay-detail-item"><span>Delay Code:</span><span>${delay.DelayCode}</span></div>` : ''}
+                                    ${delay.DelayDesc ? `<div class="delay-detail-item"><span>Delay Description:</span><span>${delay.DelayDesc}</span></div>` : ''}
+                                    ${delay.DelayTime ? `<div class="delay-detail-item"><span>Delay Time:</span><span>${delay.DelayTime} minutes</span></div>` : ''}
+                                </div>
+                                ${flight.Delays.length > 1 && index < flight.Delays.length - 1 ? '<hr style="border: none; border-top: 1px solid #333; margin: 8px 0;">' : ''}
+                            `).join('')}
+                        </div>
+                    </div>
+                    ` : ''}
+                </div>
+
+                ${flight.PreviousFlight ? `
+                <div class="previous-flight-section">
+                    <div class="section-title">Previous Flight</div>
+                    <div id="previousFlightSection">
+                        <div class="loading">Loading previous flight...</div>
+                    </div>
+                </div>
+                ` : '<div class="section-title">Previous Flight</div><div style="color: #b8b8d0; font-size: 0.9em; margin: 10px 0;">No previous flight data</div>'}
+
+                <div id="crewSection"></div>
+
+                ${flight.MELs && flight.MELs.length > 0 ? `
+                <div class="section-title">Equipment Issues (MELs)</div>
+                <ul class="mel-list">
+                    ${flight.MELs.map(mel => `
+                        <li class="mel-item">
+                            <div class="mel-code">${mel.MELCode || '-'}</div>
+                            <div class="mel-desc">${mel.MELDesc || 'No description'}</div>
+                            ${mel.MELComment ? `<div class="mel-desc">Comment: ${mel.MELComment}</div>` : ''}
+                        </li>
+                    `).join('')}
+                </ul>
+                ` : ''}
+
+                <div class="success-message">
+                    <strong>Last Updated:</strong> ${new Date(flight.LastModified).toLocaleString()}
+                </div>
+            `;
+
+            container.innerHTML = html;
+        }
+
+        function formatDuration(minutes) {
+            if (minutes === undefined || minutes === null || minutes === '') return '';
+            const numMinutes = parseFloat(minutes);
+            if (isNaN(numMinutes) || numMinutes <= 0) return '';
+            const hours = Math.floor(numMinutes / 60);
+            const mins = Math.round(numMinutes % 60);
+            return `(${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')})`;
+        }
+
+        function toggleDelayDetails() {
+            const details = document.getElementById('delayDetails');
+            details.style.display = details.style.display === 'none' ? 'block' : 'none';
+        }
+
+        function getTimeColor(actualTime, scheduledTime) {
+            if (!actualTime || !scheduledTime) return '';
+            const actual = actualTime.slice(11, 16);
+            const scheduled = scheduledTime.slice(11, 16);
+            const actualMinutes = parseInt(actual.split(':')[0]) * 60 + parseInt(actual.split(':')[1]);
+            const scheduledMinutes = parseInt(scheduled.split(':')[0]) * 60 + parseInt(scheduled.split(':')[1]);
+            return actualMinutes <= scheduledMinutes ? 'time-early' : 'time-late';
+        }
+
+        function formatTime(dateString) {
+            return dateString ? dateString.slice(11, 16) : '-';
+        }
+
+        function displayCrewMembers(crewData) {
+            if (!crewData || !crewData.MembersTeamFlight || crewData.MembersTeamFlight.length === 0) return;
+            const crewSection = document.getElementById('crewSection');
+            
+            let html = `<div class="section-title">Crew Members</div><div class="crew-list">`;
+            crewData.MembersTeamFlight.forEach((member, index) => {
+                const profile = member.Profile || {};
+                const fleet = profile.Qualifications ? profile.Qualifications.join(', ') : (profile.RawQualifications || '-');
+                const seniorityText = profile.Superiority || '';
+                const seniorityNumber = seniorityText.replace(/[^0-9]/g, '') || '-';
+                const flightRole = member.FlightRole || '';
+                const roleText = flightRole ? ` ${flightRole}` : '';
+                
+                const crewId = member.CrewMemberUniqueId || '-';
+                const crewIdDisplay = crewId !== '-' ? `<a href="#" onclick="setCrewIdAndNavigate('${crewId}')" style="color: #ffc107; text-decoration: none; cursor: pointer;">${crewId}</a>` : '-';
+                
+                html += `
+                    <div class="crew-member" onclick="toggleCrewDetails(${index})">
+                        <div class="crew-name">${member.Names || ''} ${member.LastName || ''}</div>
+                        <div class="crew-position">${member.Position || 'Unknown'} ${seniorityNumber !== '-' ? `(${seniorityNumber})` : ''}${roleText}</div>
+                        <div class="crew-details" id="crew-details-${index}">
+                            <div class="crew-detail-item">
+                                <span>Crew ID:</span>
+                                <span>${crewIdDisplay}</span>
+                            </div>
+                            <div class="crew-detail-item">
+                                <span>Base:</span>
+                                <span>${profile.Base || '-'}</span>
+                            </div>
+                            <div class="crew-detail-item">
+                                <span>Fleet:</span>
+                                <span>${fleet}</span>
+                            </div>
+                            ${profile.TelephoneNumber ? `<div class="crew-detail-item"><span>Phone:</span><span>${profile.TelephoneNumber}</span></div>` : ''}
+                        </div>
+                    </div>
+                `;
+            });
+            html += '</div>';
+            crewSection.innerHTML = html;
+        }
+
+        function toggleCrewDetails(index) {
+            const crewMember = document.querySelectorAll('.crew-member')[index];
+            const details = document.getElementById(`crew-details-${index}`);
+            if (details.style.display === 'none') {
+                details.style.display = 'block';
+                crewMember.classList.add('expanded');
+            } else {
+                details.style.display = 'none';
+                crewMember.classList.remove('expanded');
+            }
+        }
+
+        function setCrewIdAndNavigate(crewId) {
+            event.preventDefault();
+            const searchBtn = document.getElementById('searchBtn');
+            searchBtn.disabled = true;
+            searchBtn.textContent = 'Switching...';
+            fetch('/update_crew_id?crew_id=' + crewId)
+                .then(r => r.json())
+                .then(data => {
+                    if (data.success) window.location.href = '/calendar';
+                    else {
+                        alert('Failed to switch crew');
+                        searchBtn.disabled = false;
+                        searchBtn.textContent = 'Search';
+                    }
+                });
+        }
     </script>
 </body>
 </html>

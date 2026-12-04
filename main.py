@@ -877,4 +877,291 @@ def upload_scheduled():
         return error, 400
     if not isinstance(data, list):
         return "Expected the assignments list from GetAssignementsByUser", 400
-    SCHEDULE
+    SCHEDULE_STATE["scheduled"] = data
+    logger.info(f"Loaded scheduled roster ({len(data)} assignments)")
+    return redirect(url_for('calendar_view'))
+
+
+# ---------- request queue (Mac poller) ----------
+
+@app.route('/requests/pending')
+def requests_pending():
+    expire_and_requeue_stale()
+    with _pending_lock:
+        pending = sorted((j for j in PENDING.values() if j["status"] == "pending"),
+                         key=lambda j: j["created"])
+        if not pending:
+            return jsonify({"request": None})
+        job = pending[0]
+        job["status"] = "claimed"
+        job["claimed_at"] = now_local().isoformat()
+        unique_id = read_id_map().get(job["crew_id"], "")
+        return jsonify({"request": {
+            "id": job["id"],
+            "crew_id": job["crew_id"],
+            "unique_id": unique_id,
+            "date": job["date"],
+        }})
+
+
+@app.route('/requests/<req_id>')
+def request_status(req_id):
+    with _pending_lock:
+        job = PENDING.get(req_id)
+        if not job:
+            return jsonify({"success": False, "error": "unknown"}), 404
+        now = now_local()
+        created = datetime.fromisoformat(job["created"])
+        claimed = datetime.fromisoformat(job["claimed_at"]) if job["claimed_at"] else None
+        return jsonify({
+            "success": True,
+            "status": job["status"],
+            "age_seconds": int((now - created).total_seconds()),
+            "claimed_seconds_ago": int((now - claimed).total_seconds()) if claimed else None,
+        })
+
+
+@app.route('/requests/<req_id>/complete', methods=['POST'])
+def requests_complete(req_id):
+    with _pending_lock:
+        job = PENDING.get(req_id)
+        if not job:
+            logger.warning(f"Complete for unknown request {req_id}")
+            return jsonify({"success": False, "error": "unknown request"}), 404
+        body = request.get_json(silent=True) or {}
+        job["status"] = "error" if body.get("error") else "done"
+    return jsonify({"success": True})
+
+
+@app.route('/requests/<req_id>/requeue', methods=['POST'])
+def requests_requeue(req_id):
+    with _pending_lock:
+        job = PENDING.get(req_id)
+        if not job:
+            logger.warning(f"Requeue for unknown request {req_id}")
+            return jsonify({"success": False, "error": "unknown request"}), 404
+        job["status"] = "pending"
+        job["claimed_at"] = None
+    return jsonify({"success": True})
+
+
+# ---------- calendar views ----------
+
+@app.route('/refresh')
+def refresh_month():
+    now = now_local()
+    year = request.args.get('year', type=int, default=now.year)
+    month = request.args.get('month', type=int, default=now.month)
+    crew = request.args.get('crew')
+    full_id = crew if crew is not None else get_own_full_id()
+    if not valid_id(full_id):
+        return "Invalid crew ID", 400
+
+    if mac_is_ready():
+        enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
+    else:
+        logger.info(f"Force-refresh skipped for {full_id}: Mac not ready")
+
+    args = {'year': year, 'month': month}
+    if crew is not None:
+        args['crew'] = crew
+    args['trigger_bookmarklet'] = '1'
+    return redirect(url_for('calendar_view', **args))
+
+
+@app.route('/calendar')
+def calendar_view():
+    now = now_local()
+    year = request.args.get('year', type=int, default=now.year)
+    month = request.args.get('month', type=int, default=now.month)
+    own_id = get_own_full_id()
+
+    crew = request.args.get('crew')
+    if crew is not None:
+        if not valid_id(crew):
+            return "Invalid crew ID", 400
+        saved = read_roster(crew)
+        if saved is None:
+            return f"No saved roster for {crew}", 404
+        view = 'colleague'
+        assignments = clean_entries(saved)
+        active_id = crew
+        banner = f"Displaying saved roster for {crew}"
+    else:
+        view = request.args.get('view')
+        own_roster = load_own_roster()
+        has_actual = own_roster is not None
+        if view not in ('actual', 'scheduled'):
+            view = 'actual' if has_actual else 'scheduled'
+        if view == 'actual' and not has_actual:
+            view = 'scheduled'
+        active_id = own_id
+        if view == 'actual':
+            assignments = clean_entries(own_roster)
+            banner = "Displaying actual roster"
+        else:
+            assignments = clean_entries(SCHEDULE_STATE["scheduled"])
+            banner = ("Displaying scheduled roster" if SCHEDULE_STATE["scheduled"] is not None
+                      else "Displaying scheduled, no scheduled roster loaded")
+
+    toggle_url = toggle_label = None
+    if view != 'colleague' and load_own_roster() is not None:
+        target = 'scheduled' if view == 'actual' else 'actual'
+        args = request.args.to_dict()
+        args['view'] = target
+        toggle_url = url_for('calendar_view', **args)
+        toggle_label = "Show scheduled" if target == 'scheduled' else "Show actual"
+
+    schedule_data = transform_assignments_to_calendar_data(assignments, year, month)
+    month_calendars = [create_calendar_view_data(schedule_data[0])]
+    total_assignments = sum(len(d.get('AssignementList', [])) for d in schedule_data[0])
+
+    actual_minutes = scheduled_minutes = 0
+    for d in schedule_data[0]:
+        for a in clean_entries(d.get('AssignementList', [])):
+            fd = a.get('FlighAssignement') or {}
+            if fd and fd.get('CommercialFlightNumber') != "XXX":
+                actual_minutes += fd.get('Duration') or 0
+                scheduled_minutes += fd.get('ScheduledDuration') or 0
+
+    mk = month_key(year, month)
+    acquired_text = format_acquired(active_id, mk) if view != 'scheduled' else ""
+
+    month_start = f"{year:04d}-{month:02d}-01"
+    current_month_start = now.strftime('%Y-%m-01')
+    data_in_month = month_has_data(assignments, year, month)
+    mac_ready = mac_is_ready()
+    active_job = find_active_job(active_id)
+    fetch_banner = None
+    fetch_is_live = False
+    pending_request_id = ""
+
+    if not mac_ready:
+        fetch_banner = "MAC NOT READY, open the Mac poller and log in"
+    elif active_job and active_job["date"] == month_start:
+        pending_request_id = active_job["id"]
+        fetch_is_live = True
+        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…" if data_in_month
+                        else f"Fetching {get_month_name(year, month)} from the Mac…")
+    elif month_start >= current_month_start or (
+            not fetched_recently(active_id, mk) and not data_in_month):
+        job = enqueue_request(active_id, month_start)
+        pending_request_id = job["id"]
+        fetch_is_live = True
+        fetch_banner = (f"Refreshing {get_month_name(year, month)} from the Mac…" if data_in_month
+                        else f"Fetching {get_month_name(year, month)} from the Mac…")
+    else:
+        fetch_banner = f"Showing saved data for {get_month_name(year, month)}"
+
+    trigger_bookmarklet = request.args.get('trigger_bookmarklet') == '1'
+
+    html = render_template('calendar_view.html',
+        schedule_data=schedule_data,
+        total_assignments=total_assignments,
+        refresh_message=banner,
+        current_crew_id=active_id,
+        own_crew_id=own_id,
+        month_names=[get_month_name(year, month)],
+        month_calendars=month_calendars,
+        current_date=now.strftime('%Y-%m-%d'),
+        current_calendar_year=year,
+        current_calendar_month=month,
+        total_actual_hours=actual_minutes // 60,
+        total_actual_minutes=actual_minutes % 60,
+        total_scheduled_hours=scheduled_minutes // 60,
+        total_scheduled_minutes=scheduled_minutes % 60,
+        crew_names=crew_names,
+        lazy_gate_flights=[],
+        toggle_url=toggle_url,
+        toggle_label=toggle_label,
+        acquired_text=acquired_text,
+        fetch_banner=fetch_banner,
+        fetch_is_live=fetch_is_live,
+        mac_not_ready=not mac_ready,
+        pending_request_id=pending_request_id,
+        trigger_bookmarklet=trigger_bookmarklet
+    )
+    response = make_response(html)
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
+    return response
+
+
+@app.route('/minimal')
+def minimal_view():
+    now = now_local()
+    year = request.args.get('year', type=int, default=now.year)
+    month = request.args.get('month', type=int, default=now.month)
+    crew = request.args.get('crew', default='1019043635')
+    if not valid_id(crew):
+        return "Invalid crew ID", 400
+    saved = read_roster(crew)
+    if saved is None:
+        return f"No saved roster for {crew}", 404
+    schedule = transform_assignments_to_calendar_data(clean_entries(saved), year, month)
+    month_calendar = create_calendar_view_data(schedule[0])
+    prev_y, prev_m = (year - 1, 12) if month == 1 else (year, month - 1)
+    next_y, next_m = (year + 1, 1) if month == 12 else (year, month + 1)
+    return render_template('minimal.html',
+        month_name=get_month_name(year, month),
+        month_calendar=month_calendar,
+        current_date=now.strftime('%Y-%m-%d'),
+        lazy_gate_flights=[],
+        crew=crew,
+        prev_url=url_for('minimal_view', crew=crew, year=prev_y, month=prev_m),
+        next_url=url_for('minimal_view', crew=crew, year=next_y, month=next_m))
+
+
+# ---------- colleagues ----------
+
+@app.route('/colleague/<crew_id>')
+def read_colleague(crew_id):
+    if not valid_id(crew_id):
+        return jsonify({'success': False, 'error': 'Invalid crew ID'}), 400
+    saved = read_roster(crew_id)
+    if saved is None:
+        return jsonify({'success': False, 'error': 'No readable saved roster'}), 404
+    data = clean_entries(saved)
+    dates = [(a.get('StartDate') or '')[:10] for a in data if a.get('StartDate')]
+    return jsonify({
+        'success': True,
+        'crew_id': crew_id,
+        'count': len(data),
+        'first': min(dates) if dates else None,
+        'last': max(dates) if dates else None,
+        'assignments': data,
+    })
+
+
+@app.route('/colleagues')
+def list_colleagues():
+    ids = sorted(name[:-5] for name in os.listdir(DATA_DIR)
+                 if name.endswith('.json') and name[:-5] not in RESERVED_NAMES
+                 and valid_id(name[:-5]))
+    return jsonify({'crew_ids': ids, 'own_crew_id': get_own_full_id()})
+
+
+# ---------- passengers ----------
+
+@app.route('/paxlist')
+def paxlist_page():
+    pretty = json.dumps(PAX_STATE["data"], indent=2, ensure_ascii=False) if PAX_STATE["data"] else None
+    return render_template('passengers.html', pretty=pretty, crew_names=crew_names)
+
+
+@app.route('/paxlist/upload', methods=['POST'])
+def paxlist_upload():
+    data, error = read_json_input('pax_file', 'pax_pasted')
+    if error:
+        return error, 400
+    if not isinstance(data, dict):
+        return "Expected the passenger list object", 400
+    PAX_STATE["data"] = data
+    logger.info(f"Loaded passenger list ({len(data.get('passengers', []))} passengers)")
+    return redirect(url_for('paxlist_page'))
+
+
+if __name__ == "__main__":
+    logger.info("Starting schedule and passenger viewer (uploads only)")
+    app.run(host='0.0.0.0', port=8000, debug=False)

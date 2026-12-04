@@ -201,7 +201,6 @@
 
         function checkForData() {
             if (dataLoaded) return;
-            // We use the current input values to ensure we match the manual search or the URL search
             const flight = "AV" + document.getElementById('flight_number').value.trim();
             fetch('/check_flight_status?flight=' + flight + '&date=' + initialDate + '&origin=' + initialOrigin)
                 .then(r => r.json())
@@ -231,6 +230,13 @@
 
         function displayFlightDetails(flight) {
             const container = document.getElementById('flightDetails');
+            if (!flight) {
+                container.innerHTML = '<div class="error-message">No flight details available.</div>';
+                return;
+            }
+
+            // Map data structures exactly as the old app did
+            const fd = flight.FlighAssignement || flight.Flight || {};
             const statusClass = flight.FlightStatusCode === 'ARR' ? 'status-arrived' : 
                               flight.TimeDelayed ? 'status-delayed' : 'status-scheduled';
             
@@ -249,13 +255,14 @@
             const invalidTail = !rawTail || ['null', 'none', 'undefined', 'nan', '-'].includes(rawTail.toLowerCase());
             const tailNumberHtml = invalidTail ? '-' : `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
             
-            const scheduledDeparture = flight.Flight?.ScheduleDepartureDateLOCAL;
-            const actualDeparture = flight.Flight?.DepartureDateLOCAL;
-            const scheduledArrival = flight.Flight?.ScheduleArrivalDateLOCAL;
-            const actualArrival = flight.Flight?.ArrivalDateLOCAL;
+            // Old app: the schedule uses ScheduleDepartureDateLOCAL etc.
+            const scheduledDeparture = fd.ScheduleDepartureDateLOCAL || '';
+            const actualDeparture = fd.DepartureDateLOCAL || '';
+            const scheduledArrival = fd.ScheduleArrivalDateLOCAL || '';
+            const actualArrival = fd.ArrivalDateLOCAL || '';
             
-            const scheduledDurationNum = parseFloat(flight.Flight?.ScheduledDuration || 0);
-            const actualDurationNum = parseFloat(flight.Flight?.Duration || 0);
+            const scheduledDurationNum = parseFloat(fd.ScheduledDuration || 0);
+            const actualDurationNum = parseFloat(fd.Duration || 0);
             
             const scheduledDurationFormatted = formatDuration(scheduledDurationNum);
             const actualDurationFormatted = formatDuration(actualDurationNum);
@@ -282,7 +289,7 @@
                     <div class="flight-number-line">
                         <div class="flight-info">
                             <div class="flight-number" id="flightNumberTop">
-                                ${flight.Flight?.Airline || 'AV'}${(flight.Flight?.CommercialFlightNumber || '-').replace(/[^0-9]/g, '')}
+                                ${fd.Airline || 'AV'}${(fd.CommercialFlightNumber || '-').replace(/[^0-9]/g, '')}
                             </div>
                             <div class="flight-details">${gateInfo ? `<div class="gate-info">${gateInfo}</div>` : ''}</div>
                         </div>
@@ -296,7 +303,7 @@
                     </div>
                     
                     <div class="route-line">
-                        ${departureStand ? `<span style="color: #ffc107;">(${departureStand})</span>` : ''}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${flight.Flight?.OriginAirportIATACode || '-'} → ${flight.Flight?.FinalAirportIATACode || '-'}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${arrivalStand ? `<span style="color: #ffc107;">(${arrivalStand})</span>` : ''}
+                        ${departureStand ? `<span style="color: #ffc107;">(${departureStand})</span>` : ''}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${fd.OriginAirportIATACode || '-'} → ${fd.FinalAirportIATACode || '-'}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${arrivalStand ? `<span style="color: #ffc107;">(${arrivalStand})</span>` : ''}
                     </div>
                     
                     <div class="time-comparison">

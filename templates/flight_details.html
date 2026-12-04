@@ -238,7 +238,7 @@
 
             // FIX: prefer Flight for time fields — it has the *LOCAL names.
             // FlighAssignement uses non-LOCAL "Scheduled...Date"/"DepartureDate" names.
-            const timeSrc = (flight.Flight && flight.Flight.CommercialFlightNumber) ? flight.Flight : fd;
+            const timeSrc = fd;
 
             // ---- PREVIOUS FLIGHT ----
             // Comes from the FlightDetails response, uses Prv_* prefixed keys.

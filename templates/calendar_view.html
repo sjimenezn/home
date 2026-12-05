@@ -461,13 +461,16 @@
             });
     }
 
+    // Datalist entries look like "Name 1019043635". The cedula is the last
+    // word. Never slice it: cedulas are not all the same length.
+    function cedulaFromInput(v) {
+        return String(v || '').trim().split(/\s+/).pop();
+    }
+
     function handleCrewSelect() {
         const input = document.getElementById('crewSelectorInput');
-        const selectedValue = input.value.trim();
-        if (selectedValue.length >= 8) {
-            const crewId = selectedValue.slice(-8).trim();
-            updateCrewId(crewId);
-        }
+        const crewId = cedulaFromInput(input.value);
+        if (/^\d{4,10}$/.test(crewId)) updateCrewId(crewId);
     }
 
     function clearDropdown() {
@@ -476,13 +479,10 @@
     }
 
     function updateCrewId(crewId = null) {
-    if (!crewId) {
-        crewId = document.getElementById('crewSelectorInput').value.trim();
-        if (crewId.length >= 8) crewId = crewId.slice(-8).trim();
-    }
-    if (!crewId) { alert('Please select or enter a crew member'); return; }
-    document.getElementById('loadingOverlay').style.display = 'flex';
-    window.location.href = '/calendar?crew=' + encodeURIComponent(crewId);
+        if (!crewId) crewId = cedulaFromInput(document.getElementById('crewSelectorInput').value);
+        if (!/^\d{4,10}$/.test(crewId)) { alert('Please select or enter a crew member'); return; }
+        document.getElementById('loadingOverlay').style.display = 'flex';
+        window.location.href = '/calendar?crew=' + encodeURIComponent(crewId);
     }
 
     function jumpToMonth() {

@@ -22,6 +22,7 @@ CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 
 DEFAULT_OWN_FULL_ID = "1032385184"
 OWN_UNIQUE_ID = "32385184"
+DEFAULT_TARGET_FULL_ID = "1019043635"
 OWN_HOLDING = "AV"
 FLIGHT_TRIGGER_TTL_SECONDS = 180
 
@@ -36,7 +37,7 @@ RESERVED_NAMES = {"id_map", "last_fetch", "state", "last_upload"}
 
 PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
-TRIGGER_STATE = {"refresh": False}
+TRIGGER_STATE = {"refresh": False, "crew_id": "", "unique_id": ""}
 
 FLIGHT_SEARCH_STATE = {
     "holding": "",
@@ -57,6 +58,7 @@ FLIGHT_DETAILS_STATE = {
 _file_lock = threading.Lock()
 _meta_lock = threading.Lock()
 _flight_lock = threading.Lock()
+_trigger_lock = threading.Lock()
 
 
 def now_local():
@@ -489,12 +491,8 @@ def validate_pair(body):
     t_unique = str(target.get('unique_id') or '').strip()
     if not valid_id(t_cedula):
         errors.append(f"target.crew_id is not a valid cedula: '{t_cedula}'")
-    elif t_cedula == get_own_full_id():
-        errors.append("target.crew_id equals your own cedula")
     if not valid_id(t_unique):
         errors.append(f"target.unique_id is not valid: '{t_unique}'")
-    elif t_unique == OWN_UNIQUE_ID:
-        errors.append("target.unique_id equals your own unique ID")
     if not isinstance(target.get('data'), list) or not target.get('data'):
         errors.append("target.data is empty")
 
@@ -545,17 +543,33 @@ def clear():
 
 @app.route('/trigger', methods=['POST', 'GET'])
 def trigger_bookmarklet():
-    TRIGGER_STATE["refresh"] = True
+    crew = (request.args.get('crew') or '').strip()
+    if not crew or not valid_id(crew):
+        crew = DEFAULT_TARGET_FULL_ID
+    unique_id = read_id_map().get(crew, "")
+    with _trigger_lock:
+        TRIGGER_STATE["refresh"] = True
+        TRIGGER_STATE["crew_id"] = crew
+        TRIGGER_STATE["unique_id"] = unique_id
+        expected_crew = crew
+
     def reset():
         time.sleep(5)
-        TRIGGER_STATE["refresh"] = False
+        with _trigger_lock:
+            if TRIGGER_STATE.get("crew_id") == expected_crew:
+                TRIGGER_STATE["refresh"] = False
+                TRIGGER_STATE["crew_id"] = ""
+                TRIGGER_STATE["unique_id"] = ""
     threading.Thread(target=reset, daemon=True).start()
+    logger.info(f"Trigger set for crew={crew} unique={unique_id or '<unknown>'}")
     return "Triggered", 200
 
 
 @app.route('/check_trigger', methods=['GET'])
 def check_trigger():
-    return jsonify({"trigger": TRIGGER_STATE["refresh"]})
+    with _trigger_lock:
+        snap = dict(TRIGGER_STATE)
+    return jsonify(snap)
 
 
 @app.route('/trigger_flight_search', methods=['POST', 'GET'])

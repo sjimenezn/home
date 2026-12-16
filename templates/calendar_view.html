@@ -158,7 +158,7 @@
             box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
         }
         .floating-button:active { transform: scale(0.95) translateZ(0); }
-        .floating-button.loading { background: #666; animation: spin 1s linear infinite; }
+        .floating-button.loading { background: #b71c1c; animation: spin 1s linear infinite; }
         @keyframes spin {
             0% { transform: rotate(0deg) translateZ(0); }
             100% { transform: rotate(360deg) translateZ(0); }
@@ -304,6 +304,10 @@
             </div>
         {% endif %}
 
+        {% if acquired_text %}
+        <div class="success">{{ acquired_text }}</div>
+        {% endif %}
+
         <div class="bottom-nav-row">
             <button class="chevron-bottom chevron-bottom-left" onclick="navigateMonth(-1)" id="prevMonthBottom">〈</button>
             <div class="title-center">
@@ -366,10 +370,6 @@
             {% if refresh_message %}
             <div class="success">{{ refresh_message }}</div>
             {% endif %}
-
-            {% if acquired_text %}
-            <div class="success">{{ acquired_text }}</div>
-            {% endif %}
         </div>
     </div>
 
@@ -379,7 +379,6 @@
     let currentYear = {{ current_calendar_year }};
     let currentMonth = {{ current_calendar_month }};
 
-    // Join key: holding + commercialFlightNumber, e.g. "AV9204". Never displayed.
     function flightKey(holding, number) {
         return String(holding || '').toUpperCase().trim() +
                String(number  || '').toUpperCase().trim();
@@ -395,12 +394,10 @@
         setTimeout(() => { button.disabled = false; button.innerHTML = originalText; }, 3000);
     }
 
-    // Repointed to show the own user (drops any ?crew= param).
     function reloadWithMyId() {
         window.location.href = '/calendar';
     }
 
-    // Prev ID: go back to the previously viewed user, tracked in sessionStorage.
     function restorePreviousCrew() {
         const prev = sessionStorage.getItem('prevCrewId');
         if (!prev) {
@@ -415,7 +412,6 @@
         }
     }
 
-    // Remember the currently viewed user before navigating to a different one.
     function rememberCurrentCrewForPrev() {
         const current = "{{ current_crew_id }}";
         const own = "{{ own_crew_id }}";
@@ -426,8 +422,6 @@
         }
     }
 
-    // Datalist entries look like "Name 1019043635". The cedula is the last
-    // word. Never slice it: cedulas are not all the same length.
     function cedulaFromInput(v) {
         return String(v || '').trim().split(/\s+/).pop();
     }
@@ -475,29 +469,41 @@
         window.location.href = url.toString();
     }
 
-    // Shared bookmarklet-refresh handshake.
-    //   silent=true  -> used by auto-run on load: no spinner, button stays usable.
-    //   silent=false -> used by the floating button: spinner + disabled while running.
-    let __bookmarkletRefreshInFlight = false;
+    // Refresh state: cancel-on-new, 2s freshness guard, 10s poll timeout, 5s red.
+    let __refreshTimer = null;      // poll timeout id
+    let __redTimer = null;          // red-clear timeout id
+    let __pollInterval = null;      // poll interval id
+    let __refreshAbort = null;      // function to cancel the in-flight poll
 
-    async function triggerBookmarkletRefresh(opts) {
-        opts = opts || {};
-        const silent = !!opts.silent;
-        if (__bookmarkletRefreshInFlight) return;
-        __bookmarkletRefreshInFlight = true;
+    const RED_MS = 5000;
+    const POLL_TIMEOUT_MS = 10000;
+    const FRESH_GUARD_MS = 2000;
+    const POLL_MS = 1000;
 
-        const floatingBtn = document.querySelector('.floating-button');
-        if (!silent && floatingBtn) {
-            floatingBtn.classList.add('loading');
-            floatingBtn.disabled = true;
-        }
+    function cancelInFlightRefresh() {
+        if (__refreshTimer) { clearTimeout(__refreshTimer); __refreshTimer = null; }
+        if (__redTimer) { clearTimeout(__redTimer); __redTimer = null; }
+        if (__pollInterval) { clearInterval(__pollInterval); __pollInterval = null; }
+        if (__refreshAbort) { __refreshAbort(); __refreshAbort = null; }
+        const btn = document.querySelector('.floating-button');
+        if (btn) btn.classList.remove('loading');
+    }
+
+    async function triggerBookmarkletRefresh() {
+        cancelInFlightRefresh();
+
+        const btn = document.querySelector('.floating-button');
+        if (btn) btn.classList.add('loading');
+        __redTimer = setTimeout(function () {
+            __redTimer = null;
+            if (btn) btn.classList.remove('loading');
+        }, RED_MS);
 
         const crew  = "{{ current_crew_id }}";
         const year  = currentYear;
         const month = currentMonth;
         const mk    = String(year) + "-" + String(month).padStart(2, "0");
 
-        // 1. Snapshot the current last_fetch timestamp for this crew/month
         let before = null;
         try {
             const r = await fetch(`/last_fetch/${crew}/${mk}`, { cache: 'no-store' });
@@ -507,65 +513,49 @@
             console.warn("last_fetch snapshot failed:", e);
         }
 
-        // Auto-run freshness guard: if data was saved <60s ago, skip the trigger.
-        if (silent && before) {
-            const ageMs = Date.now() - new Date(before).getTime();
-            if (!isNaN(ageMs) && ageMs < 60000) {
-                __bookmarkletRefreshInFlight = false;
-                return;
-            }
-        }
+        fetch('/trigger?crew=' + encodeURIComponent(crew), { method: 'GET', cache: 'no-store' }).catch(() => {});
 
-        // 2. Fire the trigger the calendar reload bookmarklet polls
-        fetch('/trigger', { method: 'GET', cache: 'no-store' }).catch(() => {});
-
-        // 3. Poll /last_fetch until the timestamp changes, then reload
-        const start = Date.now();
-        const TIMEOUT_MS = 60000;
-        const POLL_MS    = 1000;
+        let cancelled = false;
+        __refreshAbort = function () { cancelled = true; };
 
         function finish() {
-            __bookmarkletRefreshInFlight = false;
-            if (!silent && floatingBtn) {
-                floatingBtn.classList.remove('loading');
-                floatingBtn.disabled = false;
-            }
+            cancelInFlightRefresh();
+            cancelled = true;
         }
 
         function tick() {
-            if (Date.now() - start > TIMEOUT_MS) {
-                console.warn("triggerBookmarkletRefresh: timed out waiting for fresh data");
-                finish();
-                return;
-            }
+            if (cancelled) return;
             fetch(`/last_fetch/${crew}/${mk}`, { cache: 'no-store' })
                 .then(r => r.json())
                 .then(j => {
+                    if (cancelled) return;
                     if (j.success && j.ts && j.ts !== before) {
                         const url = new URL(window.location.href);
                         url.searchParams.delete('trigger_bookmarklet');
                         window.location.href = url.toString();
                     } else {
-                        setTimeout(tick, POLL_MS);
+                        __pollInterval = setTimeout(tick, POLL_MS);
                     }
                 })
-                .catch(() => setTimeout(tick, POLL_MS));
+                .catch(() => { if (!cancelled) __pollInterval = setTimeout(tick, POLL_MS); });
         }
+
+        __refreshTimer = setTimeout(function () {
+            console.warn("refresh timed out waiting for fresh data");
+            finish();
+        }, POLL_TIMEOUT_MS);
+
         tick();
     }
 
-    // Floating button handler: explicit user refresh (always fires, spinner on).
     function refreshCurrentMonth() {
-        triggerBookmarkletRefresh({ silent: false });
+        triggerBookmarkletRefresh();
     }
 
-    // Flight search: clicking the flight number triggers the bookmarklet and
-    // opens the details tab. The bookmarklet will fill Avianca's form and POST
-    // the captured data back; the details tab polls until it arrives.
     function triggerFlightSearch(el) {
         const holding = el.dataset.holding || 'AV';
         const number  = el.dataset.number  || '';
-        const date    = el.dataset.date    || '';   // YYYY-MM-DD of scheduled departure
+        const date    = el.dataset.date    || '';
         const origin  = el.dataset.origin  || '';
         const key     = el.dataset.key || flightKey(holding, number);
 
@@ -574,7 +564,6 @@
             return;
         }
 
-        // 1. Tell the bookmarklet what to search for
         const qs = new URLSearchParams({
             holding: holding,
             commercialFlightNumber: number,
@@ -585,7 +574,6 @@
             .then(function (r) { console.log('Flight trigger sent:', r.status); })
             .catch(function (e) { console.error('Flight trigger failed:', e); });
 
-        // 2. Toast
         const banner = document.createElement('div');
         banner.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#4fc3f7;' +
             'color:#111;padding:10px 20px;border-radius:5px;font-weight:bold;z-index:9999;' +
@@ -594,7 +582,6 @@
         document.body.appendChild(banner);
         setTimeout(function () { banner.remove(); }, 3000);
 
-        // 3. Open the details tab keyed by the canonical flight key
         window.open(
             '/flight_details?flight_number=' + encodeURIComponent(key) +
             '&local_date=' + encodeURIComponent(date) +
@@ -603,7 +590,6 @@
         );
     }
 
-    // Wire up click handlers on all flight numbers (once, delegated)
     document.addEventListener('click', function (e) {
         const el = e.target.closest('.flight-number');
         if (!el) return;
@@ -616,9 +602,22 @@
             document.getElementById('loadingOverlay').style.display = 'none';
         }, 500);
 
-        // Auto-run the same refresh handshake the floating button uses, silently.
-        // Skips itself if last_fetch for this crew/month is <60s old (loop breaker).
-        triggerBookmarkletRefresh({ silent: true });
+        // Auto-run on load, but skip if last_fetch is <2s old (loop breaker).
+        (async function () {
+            const crew  = "{{ current_crew_id }}";
+            const mk    = String(currentYear) + "-" + String(currentMonth).padStart(2, "0");
+            let before = null;
+            try {
+                const r = await fetch(`/last_fetch/${crew}/${mk}`, { cache: 'no-store' });
+                const j = await r.json();
+                if (j.success) before = j.ts;
+            } catch (e) {}
+            if (before) {
+                const ageMs = Date.now() - new Date(before).getTime();
+                if (!isNaN(ageMs) && ageMs < FRESH_GUARD_MS) return;
+            }
+            triggerBookmarkletRefresh();
+        })();
     });
     </script>
 </body>

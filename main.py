@@ -269,7 +269,19 @@ def format_acquired(full_id, month_key):
     if not ts:
         return "Last saved: never"
     try:
-        return "Last saved: " + datetime.fromisoformat(ts).strftime('%Y-%m-%d %H:%M')
+        dt = datetime.fromisoformat(ts)
+        saved = dt.strftime('%Y-%m-%d %H:%M')
+        diff = now_local() - dt
+        total_min = int(diff.total_seconds() // 60)
+        if total_min < 0:
+            total_min = 0
+        if total_min < 60:
+            age = f"{total_min} mins ago"
+        elif total_min < 1440:
+            age = f"{total_min // 60} h {total_min % 60} mins ago"
+        else:
+            age = f"{total_min // 1440} d {total_min % 1440 // 60} h ago"
+        return f"Last saved: {saved} ({age})"
     except ValueError:
         return "Last saved: never"
 

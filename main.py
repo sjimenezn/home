@@ -23,9 +23,6 @@ CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 DEFAULT_OWN_FULL_ID = "1032385184"
 OWN_UNIQUE_ID = "32385184"
 OWN_HOLDING = "AV"
-PENDING_TTL_MINUTES = 10
-CLAIM_TIMEOUT_MINUTES = 5
-MAC_HEARTBEAT_TTL_SECONDS = 30
 FLIGHT_TRIGGER_TTL_SECONDS = 180
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
@@ -59,12 +56,7 @@ FLIGHT_DETAILS_STATE = {
 
 _file_lock = threading.Lock()
 _meta_lock = threading.Lock()
-_pending_lock = threading.Lock()
-_mac_lock = threading.Lock()
 _flight_lock = threading.Lock()
-
-PENDING = {}
-MAC_STATE = {"ready": False, "url": "", "last_seen": None, "note": ""}
 
 
 def now_local():
@@ -191,8 +183,25 @@ def roster_path(full_id):
     return os.path.join(DATA_DIR, f"{full_id}.json")
 
 
+def read_roster_meta(full_id):
+    """Return the full stored roster object, or None. Handles both the current
+    wrapped shape {"saved_at": ..., "assignments": [...]} and the legacy bare
+    list shape ([...])."""
+    raw = read_json(roster_path(full_id), None)
+    if raw is None:
+        return None
+    if isinstance(raw, list):
+        return {"saved_at": None, "assignments": raw}
+    if isinstance(raw, dict):
+        return {"saved_at": raw.get("saved_at"), "assignments": raw.get("assignments", [])}
+    return None
+
+
 def read_roster(full_id):
-    return read_json(roster_path(full_id), None)
+    meta = read_roster_meta(full_id)
+    if meta is None:
+        return None
+    return meta["assignments"]
 
 
 def merge_window(existing, incoming, start, end):
@@ -223,7 +232,10 @@ def plan_roster_window(full_id, data):
 def commit_roster_plans(plans):
     with _file_lock:
         for p in plans:
-            write_json(roster_path(p['full_id']), p['merged'])
+            write_json(roster_path(p['full_id']), {
+                "saved_at": now_local().isoformat(),
+                "assignments": p['merged'],
+            })
     for p in plans:
         logger.info(f"Saved {p['saved_in_window']} records in {p['start']}..{p['end']} "
                     f"for {p['full_id']}; total {len(p['merged'])}")
@@ -255,11 +267,11 @@ def last_fetch_iso(full_id, month_key):
 def format_acquired(full_id, month_key):
     ts = last_fetch_iso(full_id, month_key)
     if not ts:
-        return "Data acquired: not yet for this month"
+        return "Last saved: never"
     try:
-        return "Data acquired " + datetime.fromisoformat(ts).strftime('%Y-%m-%d %H:%M')
+        return "Last saved: " + datetime.fromisoformat(ts).strftime('%Y-%m-%d %H:%M')
     except ValueError:
-        return "Data acquired: unknown time"
+        return "Last saved: never"
 
 
 def month_key(year, month):
@@ -414,73 +426,6 @@ def create_calendar_view_data(month_data):
     return cells
 
 
-def expire_and_requeue_stale():
-    now = now_local()
-    with _pending_lock:
-        for j in PENDING.values():
-            created = datetime.fromisoformat(j["created"])
-            if j["status"] == "pending" and now - created > timedelta(minutes=PENDING_TTL_MINUTES):
-                j["status"] = "expired"
-                logger.info(f"Expired pending job {j['id']}")
-            elif j["status"] == "claimed" and j["claimed_at"]:
-                claimed = datetime.fromisoformat(j["claimed_at"])
-                if now - claimed > timedelta(minutes=CLAIM_TIMEOUT_MINUTES):
-                    j["status"] = "pending"
-                    j["claimed_at"] = None
-                    logger.info(f"Requeued stale claimed job {j['id']}")
-
-
-def find_active_job(full_id):
-    with _pending_lock:
-        for j in PENDING.values():
-            if j["crew_id"] == full_id and j["status"] in ("pending", "claimed"):
-                return dict(j)
-    return None
-
-
-def enqueue_request(full_id, month_start):
-    expire_and_requeue_stale()
-    with _pending_lock:
-        for job in PENDING.values():
-            if (job["crew_id"] == full_id and job["date"] == month_start
-                    and job["status"] in ("pending", "claimed")):
-                return dict(job)
-        for j in PENDING.values():
-            if j["crew_id"] == full_id and j["status"] == "pending":
-                j["status"] = "cancelled"
-        job = {
-            "id": uuid.uuid4().hex,
-            "crew_id": full_id,
-            "date": month_start,
-            "status": "pending",
-            "created": now_local().isoformat(),
-            "claimed_at": None,
-        }
-        PENDING[job["id"]] = job
-        logger.info(f"Queued {job['id']} FULL_ID={full_id} month={month_start}")
-        return dict(job)
-
-
-def close_request(request_id):
-    if not request_id:
-        return
-    with _pending_lock:
-        job = PENDING.get(request_id)
-        if job:
-            job["status"] = "done"
-
-
-def mac_is_ready():
-    with _mac_lock:
-        if not MAC_STATE["ready"] or not MAC_STATE["last_seen"]:
-            return False
-        try:
-            last = datetime.fromisoformat(MAC_STATE["last_seen"])
-        except ValueError:
-            return False
-        return (now_local() - last).total_seconds() < MAC_HEARTBEAT_TTL_SECONDS
-
-
 def load_crew_names():
     try:
         if os.path.exists('name_list.txt'):
@@ -586,25 +531,6 @@ def clear():
     return f"Removed roster for {full_id}"
 
 
-@app.route('/mac/heartbeat', methods=['POST'])
-def mac_heartbeat():
-    body = request.get_json(silent=True) or {}
-    with _mac_lock:
-        MAC_STATE["ready"] = bool(body.get("ready"))
-        MAC_STATE["url"] = str(body.get("url") or "")
-        MAC_STATE["note"] = str(body.get("note") or "")
-        MAC_STATE["last_seen"] = now_local().isoformat()
-    return jsonify({"success": True})
-
-
-@app.route('/mac/status')
-def mac_status():
-    with _mac_lock:
-        snap = dict(MAC_STATE)
-    snap["is_fresh"] = mac_is_ready()
-    return jsonify({"success": True, **snap})
-
-
 @app.route('/trigger', methods=['POST', 'GET'])
 def trigger_bookmarklet():
     TRIGGER_STATE["refresh"] = True
@@ -649,7 +575,7 @@ def trigger_flight_search():
         FLIGHT_SEARCH_STATE["departureflightDate"] = dep_date
         FLIGHT_SEARCH_STATE["originAirportIATACode"] = origin
         FLIGHT_SEARCH_STATE["key"] = key
-        
+
         # CLEAR OLD DATA so we know when the new data arrives
         FLIGHT_DETAILS_STATE["details"] = None
         FLIGHT_DETAILS_STATE["members"] = None
@@ -676,7 +602,7 @@ def trigger_manual_search():
     number = str(body.get('flight_number') or '').strip().upper()
     dep_date = str(body.get('departure_date') or '').strip()
     origin = str(body.get('origin') or '').strip().upper()
-    
+
     holding = "AV"
     key = holding + number
 
@@ -686,7 +612,7 @@ def trigger_manual_search():
         FLIGHT_SEARCH_STATE["departureflightDate"] = dep_date
         FLIGHT_SEARCH_STATE["originAirportIATACode"] = origin
         FLIGHT_SEARCH_STATE["key"] = key
-        
+
         # CLEAR OLD DATA so we know when the new data arrives
         FLIGHT_DETAILS_STATE["details"] = None
         FLIGHT_DETAILS_STATE["members"] = None
@@ -852,7 +778,7 @@ def upload():
                 logger.error(f"AC upload merge failed for {ac_id}: {e}")
                 return jsonify({"success": False, "error": str(e)}), 500
 
-            # NEW: bump last_fetch so /calendar polling sees fresh data
+            # bump last_fetch so /calendar polling sees fresh data
             dates = [(a.get('StartDate') or '')[:10] for a in flat if a.get('StartDate')]
             for mk in {d[:7] for d in dates}:
                 record_fetch(ac_id, mk)
@@ -873,7 +799,6 @@ def upload():
             except (ValueError, RuntimeError) as e:
                 logger.error(f"Pair save failed: {e}")
                 return jsonify({"success": False, "error": str(e)}), 500
-            close_request(body.get('request_id'))
             record_upload("own", own.get('crew_id'), own.get('data'),
                           extra={"unique_id": own.get('unique_id')})
             record_upload("target", target.get('crew_id'), target.get('data'),
@@ -917,8 +842,6 @@ def upload():
             return jsonify({"success": False, "error": str(e)}), 500
         return str(e), 500
 
-    close_request(request.get_json(silent=True).get('request_id') if request.is_json else None)
-
     if request.is_json:
         return jsonify({"success": True, "message": f"Saved {result['total']} assignments for {full_id}"})
     return redirect(url_for('calendar_view'))
@@ -936,67 +859,6 @@ def upload_scheduled():
     return redirect(url_for('calendar_view'))
 
 
-@app.route('/requests/pending')
-def requests_pending():
-    expire_and_requeue_stale()
-    with _pending_lock:
-        pending = sorted((j for j in PENDING.values() if j["status"] == "pending"),
-                         key=lambda j: j["created"])
-        if not pending:
-            return jsonify({"request": None})
-        job = pending[0]
-        job["status"] = "claimed"
-        job["claimed_at"] = now_local().isoformat()
-        unique_id = read_id_map().get(job["crew_id"], "")
-        return jsonify({"request": {
-            "id": job["id"],
-            "crew_id": job["crew_id"],
-            "unique_id": unique_id,
-            "date": job["date"],
-        }})
-
-
-@app.route('/requests/<req_id>')
-def request_status(req_id):
-    with _pending_lock:
-        job = PENDING.get(req_id)
-        if not job:
-            return jsonify({"success": False, "error": "unknown"}), 404
-        now = now_local()
-        created = datetime.fromisoformat(job["created"])
-        claimed = datetime.fromisoformat(job["claimed_at"]) if job["claimed_at"] else None
-        return jsonify({
-            "success": True,
-            "status": job["status"],
-            "age_seconds": int((now - created).total_seconds()),
-            "claimed_seconds_ago": int((now - claimed).total_seconds()) if claimed else None,
-        })
-
-
-@app.route('/requests/<req_id>/complete', methods=['POST'])
-def requests_complete(req_id):
-    with _pending_lock:
-        job = PENDING.get(req_id)
-        if not job:
-            logger.warning(f"Complete for unknown request {req_id}")
-            return jsonify({"success": False, "error": "unknown request"}), 404
-        body = request.get_json(silent=True) or {}
-        job["status"] = "error" if body.get("error") else "done"
-    return jsonify({"success": True})
-
-
-@app.route('/requests/<req_id>/requeue', methods=['POST'])
-def requests_requeue(req_id):
-    with _pending_lock:
-        job = PENDING.get(req_id)
-        if not job:
-            logger.warning(f"Requeue for unknown request {req_id}")
-            return jsonify({"success": False, "error": "unknown request"}), 404
-        job["status"] = "pending"
-        job["claimed_at"] = None
-    return jsonify({"success": True})
-
-
 @app.route('/refresh')
 def refresh_month():
     now = now_local()
@@ -1006,9 +868,6 @@ def refresh_month():
     full_id = crew if crew is not None else get_own_full_id()
     if not valid_id(full_id):
         return "Invalid crew ID", 400
-
-    # No Mac-readiness gate: enqueue unconditionally
-    enqueue_request(full_id, f"{year:04d}-{month:02d}-01")
 
     args = {'year': year, 'month': month}
     if crew is not None:
@@ -1075,20 +934,6 @@ def calendar_view():
     mk = month_key(year, month)
     acquired_text = format_acquired(active_id, mk) if view != 'scheduled' else ""
 
-    month_start = f"{year:04d}-{month:02d}-01"
-
-    # No freshness gate: always try to enqueue a refresh for this month
-    active_job = find_active_job(active_id)
-    if active_job and active_job["date"] == month_start:
-        pending_request_id = active_job["id"]
-        fetch_is_live = True
-        fetch_banner = f"Refreshing {get_month_name(year, month)} from the Mac…"
-    else:
-        job = enqueue_request(active_id, month_start)
-        pending_request_id = job["id"]
-        fetch_is_live = True
-        fetch_banner = f"Fetching {get_month_name(year, month)} from the Mac…"
-
     trigger_bookmarklet = request.args.get('trigger_bookmarklet') == '1'
 
     html = render_template('calendar_view.html',
@@ -1111,10 +956,6 @@ def calendar_view():
         toggle_url=toggle_url,
         toggle_label=toggle_label,
         acquired_text=acquired_text,
-        fetch_banner=fetch_banner,
-        fetch_is_live=fetch_is_live,
-        mac_not_ready=False,
-        pending_request_id=pending_request_id,
         trigger_bookmarklet=trigger_bookmarklet
     )
     response = make_response(html)

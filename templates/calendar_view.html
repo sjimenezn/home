@@ -147,8 +147,8 @@
         }
         .hidden { display: none; }
         .floating-button {
-            position: fixed; bottom: 20px; right: 20px; width: 60px; height: 60px;
-            background: #555; color: white; border: none; border-radius: 50%; font-size: 24px;
+            position: fixed; bottom: 20px; right: 20px; width: 120px; height: 120px;
+            background: #555; color: white; border: none; border-radius: 50%; font-size: 48px;
             cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); z-index: 1000;
             display: flex; align-items: center; justify-content: center;
             transition: all 0.3s ease; transform: translateZ(0);
@@ -178,35 +178,6 @@
             margin: 8px 0; font-weight: 600; text-align: center; font-size: 0.99em;
             width: 1080px; min-width: 1080px; max-width: 1080px;
         }
-        .fetch-banner {
-            padding: 12px; border-radius: 5px; margin: 10px 0; font-weight: 600;
-            text-align: center; font-size: 1.1em; width: 100%;
-        }
-        .fetch-banner.live {
-            background: #1e3a2e; color: #a5d6a7; border: 1px solid #2e7d32;
-        }
-        .fetch-banner.cached {
-            background: #3a3a3a; color: #ffc107; border: 1px solid #555;
-        }
-        .fetch-banner.notready {
-            background: #3a2a1e; color: #ffb74d; border: 1px solid #b26a00;
-        }
-        .fetch-banner .spinner {
-            display: inline-block; width: 14px; height: 14px; margin-right: 8px;
-            border: 2px solid #a5d6a7; border-top-color: transparent; border-radius: 50%;
-            vertical-align: middle; animation: spin 0.8s linear infinite;
-        }
-        .fetch-banner .status-line {
-            display: block; margin-top: 6px; font-size: 0.75em; font-weight: 400;
-            opacity: 0.85;
-        }
-        .fetch-banner .status-line .dot {
-            display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-            margin-right: 6px; vertical-align: middle;
-        }
-        .fetch-banner .status-line .dot.waiting { background: #ffb74d; }
-        .fetch-banner .status-line .dot.fetching { background: #81c784; }
-        .fetch-banner .status-line .dot.slow { background: #e57373; }
         h1 { margin: 0 0 5px 0; font-size: 1.32em; text-align: center; cursor: default; color: #ffc107; }
         .pdf-button-group {
             display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 15px 0;
@@ -392,24 +363,12 @@
                 {% endif %}
             </div>
 
-            {% if fetch_banner %}
-            <div class="fetch-banner {% if mac_not_ready %}notready{% elif fetch_is_live %}live{% else %}cached{% endif %}"
-                 {% if pending_request_id %}data-request-id="{{ pending_request_id }}"{% endif %}
-                 {% if pending_status %}data-initial-status="{{ pending_status }}"{% endif %}
-                 {% if pending_age %}data-initial-age="{{ pending_age }}"{% endif %}>
-                {% if fetch_is_live %}<span class="spinner"></span>{% endif %}
-                {{ fetch_banner }}
-                {% if pending_request_id %}
-                <span class="status-line" id="fetchStatus">
-                    <span class="dot waiting"></span>
-                    <span id="fetchStatusText">Contacting Mac…</span>
-                </span>
-                {% endif %}
-            </div>
-            {% endif %}
-
             {% if refresh_message %}
             <div class="success">{{ refresh_message }}</div>
+            {% endif %}
+
+            {% if acquired_text %}
+            <div class="success">{{ acquired_text }}</div>
             {% endif %}
         </div>
     </div>
@@ -436,29 +395,35 @@
         setTimeout(() => { button.disabled = false; button.innerHTML = originalText; }, 3000);
     }
 
+    // Repointed to show the own user (drops any ?crew= param).
     function reloadWithMyId() {
-        document.getElementById('loadingOverlay').style.display = 'flex';
-        fetch('/update_crew_id?crew_id=1032385184')
-            .then(() => window.location.reload())
-            .catch(err => {
-                alert('Error: ' + err);
-                document.getElementById('loadingOverlay').style.display = 'none';
-            });
+        window.location.href = '/calendar';
     }
 
+    // Prev ID: go back to the previously viewed user, tracked in sessionStorage.
     function restorePreviousCrew() {
+        const prev = sessionStorage.getItem('prevCrewId');
+        if (!prev) {
+            alert('No previous crew to return to.');
+            return;
+        }
         document.getElementById('loadingOverlay').style.display = 'flex';
-        fetch('/restore_previous_crew_id')
-            .then(r => r.json())
-            .then(data => {
-                if (data.success) { window.location.reload(); return; }
-                if (data.error) alert(data.error);
-                document.getElementById('loadingOverlay').style.display = 'none';
-            })
-            .catch(err => {
-                alert('Error: ' + err);
-                document.getElementById('loadingOverlay').style.display = 'none';
-            });
+        if (prev === 'own') {
+            window.location.href = '/calendar';
+        } else {
+            window.location.href = '/calendar?crew=' + encodeURIComponent(prev);
+        }
+    }
+
+    // Remember the currently viewed user before navigating to a different one.
+    function rememberCurrentCrewForPrev() {
+        const current = "{{ current_crew_id }}";
+        const own = "{{ own_crew_id }}";
+        if (current && current !== own) {
+            sessionStorage.setItem('prevCrewId', current);
+        } else {
+            sessionStorage.setItem('prevCrewId', 'own');
+        }
     }
 
     // Datalist entries look like "Name 1019043635". The cedula is the last
@@ -481,6 +446,7 @@
     function updateCrewId(crewId = null) {
         if (!crewId) crewId = cedulaFromInput(document.getElementById('crewSelectorInput').value);
         if (!/^\d{4,10}$/.test(crewId)) { alert('Please select or enter a crew member'); return; }
+        rememberCurrentCrewForPrev();
         document.getElementById('loadingOverlay').style.display = 'flex';
         window.location.href = '/calendar?crew=' + encodeURIComponent(crewId);
     }
@@ -509,11 +475,22 @@
         window.location.href = url.toString();
     }
 
-    // Fires /trigger, then polls /last_fetch until the timestamp flips, then reloads.
-    async function refreshCurrentMonth() {
+    // Shared bookmarklet-refresh handshake.
+    //   silent=true  -> used by auto-run on load: no spinner, button stays usable.
+    //   silent=false -> used by the floating button: spinner + disabled while running.
+    let __bookmarkletRefreshInFlight = false;
+
+    async function triggerBookmarkletRefresh(opts) {
+        opts = opts || {};
+        const silent = !!opts.silent;
+        if (__bookmarkletRefreshInFlight) return;
+        __bookmarkletRefreshInFlight = true;
+
         const floatingBtn = document.querySelector('.floating-button');
-        floatingBtn.classList.add('loading');
-        floatingBtn.disabled = true;
+        if (!silent && floatingBtn) {
+            floatingBtn.classList.add('loading');
+            floatingBtn.disabled = true;
+        }
 
         const crew  = "{{ current_crew_id }}";
         const year  = currentYear;
@@ -530,6 +507,15 @@
             console.warn("last_fetch snapshot failed:", e);
         }
 
+        // Auto-run freshness guard: if data was saved <60s ago, skip the trigger.
+        if (silent && before) {
+            const ageMs = Date.now() - new Date(before).getTime();
+            if (!isNaN(ageMs) && ageMs < 60000) {
+                __bookmarkletRefreshInFlight = false;
+                return;
+            }
+        }
+
         // 2. Fire the trigger the calendar reload bookmarklet polls
         fetch('/trigger', { method: 'GET', cache: 'no-store' }).catch(() => {});
 
@@ -538,11 +524,18 @@
         const TIMEOUT_MS = 60000;
         const POLL_MS    = 1000;
 
-        function tick() {
-            if (Date.now() - start > TIMEOUT_MS) {
-                console.warn("refreshCurrentMonth: timed out waiting for fresh data");
+        function finish() {
+            __bookmarkletRefreshInFlight = false;
+            if (!silent && floatingBtn) {
                 floatingBtn.classList.remove('loading');
                 floatingBtn.disabled = false;
+            }
+        }
+
+        function tick() {
+            if (Date.now() - start > TIMEOUT_MS) {
+                console.warn("triggerBookmarkletRefresh: timed out waiting for fresh data");
+                finish();
                 return;
             }
             fetch(`/last_fetch/${crew}/${mk}`, { cache: 'no-store' })
@@ -559,6 +552,11 @@
                 .catch(() => setTimeout(tick, POLL_MS));
         }
         tick();
+    }
+
+    // Floating button handler: explicit user refresh (always fires, spinner on).
+    function refreshCurrentMonth() {
+        triggerBookmarkletRefresh({ silent: false });
     }
 
     // Flight search: clicking the flight number triggers the bookmarklet and
@@ -618,49 +616,9 @@
             document.getElementById('loadingOverlay').style.display = 'none';
         }, 500);
 
-        const banner = document.querySelector('.fetch-banner[data-request-id]');
-        if (!banner) return;
-
-        const reqId = banner.getAttribute('data-request-id');
-        const statusEl = document.getElementById('fetchStatusText');
-        const dotEl = banner.querySelector('.status-line .dot');
-        let stopped = false;
-
-        function setStatus(text, cls) {
-            if (statusEl) statusEl.textContent = text;
-            if (dotEl) dotEl.className = 'dot ' + cls;
-        }
-
-        function tick() {
-            if (stopped) return;
-            fetch('/requests/' + reqId)
-                .then(r => r.json())
-                .then(j => {
-                    if (stopped) return;
-                    if (!j.success) { setStatus('Request not found — reloading…', 'slow'); return; }
-                    if (j.status === 'done' || j.status === 'error') {
-                        stopped = true;
-                        window.location.reload();
-                        return;
-                    }
-                    const age = j.age_seconds || 0;
-                    const claimedAgo = j.claimed_seconds_ago;
-                    if (j.status === 'pending') {
-                        if (age > 45) setStatus(`Waiting for Mac… ${age}s (Mac may be offline)`, 'slow');
-                        else setStatus(`Waiting for Mac… ${age}s`, 'waiting');
-                    } else if (j.status === 'claimed') {
-                        if (claimedAgo !== null && claimedAgo > 45) setStatus(`Mac is fetching… ${claimedAgo}s (taking long)`, 'slow');
-                        else setStatus(`Mac is fetching… ${claimedAgo || 0}s`, 'fetching');
-                    } else {
-                        setStatus(`Superseded (${j.status}) — reloading…`, 'slow');
-                    }
-                })
-                .catch(() => setStatus('Network hiccup — retrying…', 'slow'));
-        }
-
-        tick();
-        const timer = setInterval(tick, 2000);
-        setTimeout(() => clearInterval(timer), 6 * 60 * 1000);
+        // Auto-run the same refresh handshake the floating button uses, silently.
+        // Skips itself if last_fetch for this crew/month is <60s old (loop breaker).
+        triggerBookmarkletRefresh({ silent: true });
     });
     </script>
 </body>

@@ -124,9 +124,12 @@
         const initialFlight = "{{ flight_number or '' }}";
         const initialDate = "{{ local_date or '' }}";
         const initialOrigin = "{{ origin_airport or '' }}";
+        const SEARCH_TIMEOUT_MS = 20000;
+        const SWITCH_TIMEOUT_MS = 20000;
         
         let pollInterval = null;
         let dataLoaded = false;
+        let searchTimeoutId = null;
 
         if (!initialDate) {
             const today = new Date();
@@ -162,7 +165,20 @@
                 document.getElementById('errorMessage').classList.add('hidden');
                 if (pollInterval) clearInterval(pollInterval);
                 pollInterval = setInterval(checkForData, 3000);
-                setTimeout(() => { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }, 5000);
+
+                if (searchTimeoutId) clearTimeout(searchTimeoutId);
+                searchTimeoutId = setTimeout(() => {
+                    searchTimeoutId = null;
+                    if (!dataLoaded) {
+                        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+                        document.getElementById('loading').classList.add('hidden');
+                        const err = document.getElementById('errorMessage');
+                        err.textContent = 'No response from bookmarklet after 20s — it may be down. Try again.';
+                        err.classList.remove('hidden');
+                        searchBtn.disabled = false;
+                        searchBtn.textContent = 'Search';
+                    }
+                }, SEARCH_TIMEOUT_MS);
             }).catch(err => {
                 alert("Error triggering search: " + err);
                 searchBtn.disabled = false;
@@ -183,6 +199,19 @@
             if (initialFlight) {
                 document.getElementById('loading').classList.remove('hidden');
                 pollInterval = setInterval(checkForData, 3000);
+                if (searchTimeoutId) clearTimeout(searchTimeoutId);
+                searchTimeoutId = setTimeout(() => {
+                    searchTimeoutId = null;
+                    if (!dataLoaded) {
+                        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+                        document.getElementById('loading').classList.add('hidden');
+                        const err = document.getElementById('errorMessage');
+                        err.textContent = 'No response from bookmarklet after 20s — it may be down. Try again.';
+                        err.classList.remove('hidden');
+                        const searchBtn = document.getElementById('searchBtn');
+                        if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
+                    }
+                }, SEARCH_TIMEOUT_MS);
             }
         {% endif %}
 
@@ -194,11 +223,15 @@
                 .then(j => {
                     if (j.success && j.details) {
                         dataLoaded = true;
+                        if (searchTimeoutId) { clearTimeout(searchTimeoutId); searchTimeoutId = null; }
                         clearInterval(pollInterval);
                         document.getElementById('loading').classList.add('hidden');
+                        document.getElementById('errorMessage').classList.add('hidden');
                         displayFlightDetails(j.details);
                         if (j.members) displayCrewMembers(j.members);
                         document.getElementById('resultsSection').classList.remove('hidden');
+                        const searchBtn = document.getElementById('searchBtn');
+                        if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
                         setTimeout(scrollDown350px, 300);
                     }
                 }).catch(e => {});
@@ -227,8 +260,6 @@
             }
 
             // ---- CURRENT FLIGHT ----
-            // fd prefers FlighAssignement (current flight from SearchFlight),
-            // then Flight, then the root object as last resort.
             let fd = flight.FlighAssignement;
             if (!fd || !fd.CommercialFlightNumber) {
                 fd = flight.Flight;
@@ -238,10 +269,21 @@
             }
 
             // ---- PREVIOUS FLIGHT ----
-            // In the FlightDetails response, `Flight` (plain keys) is the leg
-            // immediately before the current one. `PreviousFlight` (Prv_* keys)
-            // is the flight before THAT one, which we ignore here.
-            const prev = flight.Flight || null;
+            let prev = null;
+            if (flight.PreviousFlight) {
+                const pf = flight.PreviousFlight;
+                prev = {
+                    Airline: pf.Prv_airline,
+                    CommercialFlightNumber: pf.Prv_commercialFlightNumber,
+                    OriginAirportIATACode: pf.Prv_departureAirportIATACode,
+                    FinalAirportIATACode: pf.Prv_arrivalAirportIATACode,
+                    DepartureDateLOCAL: pf.Prv_departureDateLOCAL,
+                    DepartureDateUTC: pf.Prv_departureDateUTC
+                };
+            } else if (flight.Flight && flight.FlighAssignement) {
+                prev = flight.Flight;
+            }
+
             let prevHtml = '';
             if (prev) {
                 const pAirline = prev.Airline || 'AV';
@@ -253,7 +295,7 @@
                 if (pNumber) {
                     prevHtml = `
                         <a href="#"
-                           onclick="event.preventDefault(); triggerPreviousFlight('${pNumber}', '${pDate}', '${pOrigin}');"
+                           onclick="event.preventDefault(); event.stopPropagation(); triggerPreviousFlight('${pNumber}', '${pDate}', '${pOrigin}');"
                            style="color:#f0f0f0;font-weight:normal;font-size:0.8em;margin-right:15px;text-decoration:none;cursor:pointer;border-bottom:1px dashed #888;"
                            title="Click to search this previous flight">
                             Prev: ${pAirline}${pNumber} ${pOrigin} → ${pDest}
@@ -286,10 +328,6 @@
                 `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
 
             // ---- TIMES ----
-            // fd is the current flight (FlighAssignement, usually). FlighAssignement
-            // uses "ScheduledDepartureDate"/"DepartureDate" (no LOCAL suffix);
-            // Flight uses "ScheduleDepartureDateLOCAL"/"DepartureDateLOCAL". The ||
-            // fallbacks cover both shapes.
             const timeSrc = fd;
 
             const scheduledDeparture = timeSrc.ScheduleDepartureDateLOCAL || timeSrc.ScheduledDepartureDate || '';
@@ -351,6 +389,7 @@
                     <div style="text-align: center; margin: 5px 0 10px 0;">
                         ${prevHtml}
                     </div>
+                    <div style="text-align: center; margin: 0 0 10px 0;" id="prev2Line"></div>
 
                     <div class="time-comparison">
                         <div class="time-line">
@@ -403,6 +442,48 @@
             `;
 
             container.innerHTML = html;
+
+            if (prev && prev.CommercialFlightNumber && String(prev.CommercialFlightNumber) !== '0') {
+                const pNum = String(prev.CommercialFlightNumber).replace(/[^0-9]/g, '');
+                const pDate = (prev.DepartureDateLOCAL || prev.DepartureDateUTC || '').slice(0, 10);
+                const pOrig = prev.OriginAirportIATACode || '';
+                fetchPrev2(pNum, pDate, pOrig);
+            }
+        }
+
+        function renderPrev2(prevFlight) {
+            const holder = document.getElementById('prev2Line');
+            if (!holder) return;
+            if (!prevFlight || !prevFlight.Prv_commercialFlightNumber || String(prevFlight.Prv_commercialFlightNumber) === '0') {
+                holder.innerHTML = '';
+                return;
+            }
+            const p2Airline = prevFlight.Prv_airline || 'AV';
+            const p2Number  = String(prevFlight.Prv_commercialFlightNumber || '').replace(/[^0-9]/g, '');
+            const p2Origin  = prevFlight.Prv_departureAirportIATACode || '';
+            const p2Dest    = prevFlight.Prv_arrivalAirportIATACode || '';
+            const p2Date    = (prevFlight.Prv_departureDateLOCAL || prevFlight.Prv_departureDateUTC || '').slice(0, 10);
+            if (!p2Number) { holder.innerHTML = ''; return; }
+            holder.innerHTML = `
+                <a href="#"
+                   onclick="event.preventDefault(); event.stopPropagation(); triggerPreviousFlight('${p2Number}', '${p2Date}', '${p2Origin}');"
+                   style="color:#888;font-weight:normal;font-size:0.7em;text-decoration:none;cursor:pointer;border-bottom:1px dashed #666;"
+                   title="Click to search this flight">
+                    Prev2: ${p2Airline}${p2Number} ${p2Origin} → ${p2Dest}
+                </a>`;
+        }
+
+        function fetchPrev2(prevNumber, prevDate, prevOrigin) {
+            if (!prevNumber || !prevDate || !prevOrigin) return;
+            const flight = 'AV' + prevNumber;
+            fetch('/check_flight_status?flight=' + encodeURIComponent(flight) + '&date=' + encodeURIComponent(prevDate) + '&origin=' + encodeURIComponent(prevOrigin))
+                .then(r => r.json())
+                .then(j => {
+                    if (j && j.success && j.details && j.details.PreviousFlight) {
+                        renderPrev2(j.details.PreviousFlight);
+                    }
+                })
+                .catch(() => {});
         }
 
         function formatDuration(minutes) {
@@ -446,8 +527,14 @@
                 const seniorityNumber = seniorityText.replace(/[^0-9]/g, '') || '-';
                 const flightRole = member.FlightRole || '';
                 const roleText = flightRole ? ` ${flightRole}` : '';
-                const crewId = member.CrewMemberUniqueId || '-';
-                const crewIdDisplay = crewId !== '-' ? `<a href="#" onclick="setCrewIdAndNavigate('${crewId}')" style="color: #ffc107; text-decoration: none; cursor: pointer;">${crewId}</a>` : '-';
+                const crewId = profile.IdentityNumber || member.IdentityNumber || '-';
+                const crewIdDisplay = crewId !== '-'
+                    ? `<a href="#" onclick="event.preventDefault(); event.stopPropagation(); setCrewIdAndNavigate('${crewId}')" style="color: #ffc107; text-decoration: none; cursor: pointer;">${crewId}</a>`
+                    : '-';
+                const phone = profile.TelephoneNumber || '';
+                const phoneDisplay = phone
+                    ? `<a href="#" onclick="event.preventDefault(); event.stopPropagation(); copyToClipboard('${phone}', this)" style="color: #ffc107; text-decoration: none; cursor: pointer;" title="Click to copy">${phone}</a>`
+                    : '-';
 
                 html += `
                     <div class="crew-member" onclick="toggleCrewDetails(${index})">
@@ -457,7 +544,7 @@
                             <div class="crew-detail-item"><span>Crew ID:</span><span>${crewIdDisplay}</span></div>
                             <div class="crew-detail-item"><span>Base:</span><span>${profile.Base || '-'}</span></div>
                             <div class="crew-detail-item"><span>Fleet:</span><span>${fleet}</span></div>
-                            ${profile.TelephoneNumber ? `<div class="crew-detail-item"><span>Phone:</span><span>${profile.TelephoneNumber}</span></div>` : ''}
+                            ${phone ? `<div class="crew-detail-item"><span>Phone:</span><span>${phoneDisplay}</span></div>` : ''}
                         </div>
                     </div>
                 `;
@@ -481,14 +568,60 @@
         function setCrewIdAndNavigate(crewId) {
             event.preventDefault();
             const searchBtn = document.getElementById('searchBtn');
-            searchBtn.disabled = true;
-            searchBtn.textContent = 'Switching...';
-            fetch('/update_crew_id?crew_id=' + crewId)
-                .then(r => r.json())
-                .then(data => {
-                    if (data.success) window.location.href = '/calendar';
-                    else { alert('Failed to switch crew'); searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
-                });
+            if (searchBtn) { searchBtn.disabled = true; searchBtn.textContent = 'Switching...'; }
+            let finished = false;
+            const finish = (goTo) => {
+                if (finished) return;
+                finished = true;
+                if (switchTimeoutId) { clearTimeout(switchTimeoutId); switchTimeoutId = null; }
+                if (switchPollId) { clearInterval(switchPollId); switchPollId = null; }
+                window.location.href = goTo;
+            };
+            let switchTimeoutId = setTimeout(() => {
+                switchTimeoutId = null;
+                if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
+                finish('/calendar');
+            }, SWITCH_TIMEOUT_MS);
+            let switchPollId = setInterval(() => {
+                fetch('/colleague/' + encodeURIComponent(crewId))
+                    .then(r => r.ok ? r.json() : null)
+                    .then(j => {
+                        if (j && j.success && j.assignments && j.assignments.length > 0) {
+                            finish('/calendar?crew=' + encodeURIComponent(crewId));
+                        }
+                    })
+                    .catch(() => {});
+            }, 2000);
+            fetch('/trigger?crew=' + encodeURIComponent(crewId))
+                .then(() => {})
+                .catch(() => {});
+        }
+
+        function copyToClipboard(text, el) {
+            const done = () => {
+                if (el) {
+                    const old = el.textContent;
+                    el.textContent = 'Copied!';
+                    el.style.color = '#81c784';
+                    setTimeout(() => { el.textContent = old; el.style.color = '#ffc107'; }, 1200);
+                }
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+            } else {
+                fallbackCopy(text, done);
+            }
+        }
+
+        function fallbackCopy(text, cb) {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); cb && cb(); } catch (e) {}
+            document.body.removeChild(ta);
         }
     </script>
 </body>

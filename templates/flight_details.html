@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="format-detection" content="telephone=no">
     <title>FLIGHT SEARCH</title>
     <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
+        * { margin: 0; padding: 0; box-sizing: border-box; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
         body { font-family: Arial; margin: 10px; background: #121212; color: #f0f0f0; font-size: 16px; }
         .container { max-width: 600px; margin: 10px auto; background: #2a2a2a; padding: 15px; border-radius: 8px; border: 1px solid #444; }
         .header { text-align: center; margin-bottom: 15px; }
@@ -52,23 +53,26 @@
         
         .delay-section { margin: 0; }
         .delay-title { color: #ffffff; margin: 10px 0 5px 0; font-size: 0.8em; border-bottom: 1px solid #444; padding-bottom: 4px; font-weight: 600; cursor: pointer; }
-        .delay-title:hover { color: #ffc107; }
         .delay-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid #444; font-size: 0.8em; color: #b8b8d0; display: none; }
         .delay-detail-item { display: flex; justify-content: space-between; margin-bottom: 2px; }
         .delay-group { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #333; }
         .delay-group:last-child { border-bottom: none; margin-bottom: 0; }
         
-        .previous-flight-section { margin: 0; }
         .section-title { color: #f0f0f0; margin: 10px 0 8px 0; font-size: 0.9em; border-bottom: 1px solid #444; padding-bottom: 4px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
         
         .crew-list { display: grid; grid-template-columns: 1fr; gap: 5px; margin: 10px 0; }
-        .crew-member { background: #2a2a2a; padding: 8px; border-radius: 4px; border: 1px solid #444; cursor: pointer; }
+        .crew-member { background: #2a2a2a; padding: 10px; border-radius: 4px; border: 1px solid #444; cursor: pointer; }
         .crew-member.expanded { background: #3a3a3a; }
-        .crew-name { font-weight: 600; font-size: 0.64em; }
-        .crew-position { color: #ffc107; font-size: 0.576em; }
-        .crew-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid #444; font-size: 0.512em; color: #b8b8d0; display: none; }
+        .crew-row { display: block; }
+        .crew-name { font-weight: 600; font-size: 0.8em; }
+        .crew-position { color: #ffc107; font-size: 0.7em; }
+        .crew-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid #444; font-size: 0.6em; color: #b8b8d0; display: none; }
+        .crew-member.expanded .crew-details { display: block; }
         .crew-detail-item { display: flex; justify-content: space-between; margin-bottom: 2px; }
-        .crew-email { color: #90caf9; word-break: break-all; margin-top: 4px; font-size: 0.512em; }
+        .crew-link { color: #ffc107; text-decoration: none; cursor: pointer; }
+        .crew-link.copied { color: #81c784; }
+        .prev-link { color: #f0f0f0; font-weight: normal; font-size: 0.8em; margin-right: 15px; text-decoration: none; cursor: pointer; border-bottom: 1px dashed #888; }
+        .prev-none { color: #b8b8d0; font-weight: normal; font-size: 0.8em; margin-right: 15px; }
         
         .mel-list { list-style: none; margin: 10px 0; }
         .mel-item { background: #5a3a3a; border: 1px solid #7a3a3a; border-radius: 3px; padding: 8px; margin-bottom: 6px; }
@@ -126,7 +130,7 @@
         const initialOrigin = "{{ origin_airport or '' }}";
         const SEARCH_TIMEOUT_MS = 20000;
         const SWITCH_TIMEOUT_MS = 20000;
-        
+
         let pollInterval = null;
         let dataLoaded = false;
         let searchTimeoutId = null;
@@ -143,6 +147,16 @@
             window.scrollBy({ top: 350, behavior: 'smooth' });
         }
 
+        function showSearchTimeout() {
+            if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+            document.getElementById('loading').classList.add('hidden');
+            const err = document.getElementById('errorMessage');
+            err.textContent = 'No response from bookmarklet after 20s — it may be down. Try again.';
+            err.classList.remove('hidden');
+            const btn = document.getElementById('searchBtn');
+            if (btn) { btn.disabled = false; btn.textContent = 'Search'; }
+        }
+
         document.getElementById('flightSearchForm').addEventListener('submit', function(e) {
             e.preventDefault();
             const searchBtn = document.getElementById('searchBtn');
@@ -150,10 +164,10 @@
             const date = document.getElementById('departure_date').value;
             const origin = document.getElementById('origin_airport').value.trim().toUpperCase();
             if (!flight || !date || !origin) return;
-            
+
             searchBtn.disabled = true;
             searchBtn.textContent = 'Searching...';
-            
+
             fetch('/trigger_manual_search', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -165,19 +179,10 @@
                 document.getElementById('errorMessage').classList.add('hidden');
                 if (pollInterval) clearInterval(pollInterval);
                 pollInterval = setInterval(checkForData, 3000);
-
                 if (searchTimeoutId) clearTimeout(searchTimeoutId);
                 searchTimeoutId = setTimeout(() => {
                     searchTimeoutId = null;
-                    if (!dataLoaded) {
-                        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
-                        document.getElementById('loading').classList.add('hidden');
-                        const err = document.getElementById('errorMessage');
-                        err.textContent = 'No response from bookmarklet after 20s — it may be down. Try again.';
-                        err.classList.remove('hidden');
-                        searchBtn.disabled = false;
-                        searchBtn.textContent = 'Search';
-                    }
+                    if (!dataLoaded) showSearchTimeout();
                 }, SEARCH_TIMEOUT_MS);
             }).catch(err => {
                 alert("Error triggering search: " + err);
@@ -202,15 +207,7 @@
                 if (searchTimeoutId) clearTimeout(searchTimeoutId);
                 searchTimeoutId = setTimeout(() => {
                     searchTimeoutId = null;
-                    if (!dataLoaded) {
-                        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
-                        document.getElementById('loading').classList.add('hidden');
-                        const err = document.getElementById('errorMessage');
-                        err.textContent = 'No response from bookmarklet after 20s — it may be down. Try again.';
-                        err.classList.remove('hidden');
-                        const searchBtn = document.getElementById('searchBtn');
-                        if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
-                    }
+                    if (!dataLoaded) showSearchTimeout();
                 }, SEARCH_TIMEOUT_MS);
             }
         {% endif %}
@@ -230,17 +227,17 @@
                         displayFlightDetails(j.details);
                         if (j.members) displayCrewMembers(j.members);
                         document.getElementById('resultsSection').classList.remove('hidden');
-                        const searchBtn = document.getElementById('searchBtn');
-                        if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
+                        const btn = document.getElementById('searchBtn');
+                        if (btn) { btn.disabled = false; btn.textContent = 'Search'; }
                         setTimeout(scrollDown350px, 300);
                     }
                 }).catch(e => {});
         }
 
-        function clearFlightNumber() { 
+        function clearFlightNumber() {
             const el = document.getElementById('flight_number'); el.value = ''; el.focus();
         }
-        function clearOriginAirport() { 
+        function clearOriginAirport() {
             const el = document.getElementById('origin_airport'); el.value = ''; el.focus();
         }
 
@@ -261,14 +258,10 @@
 
             // ---- CURRENT FLIGHT ----
             let fd = flight.FlighAssignement;
-            if (!fd || !fd.CommercialFlightNumber) {
-                fd = flight.Flight;
-            }
-            if (!fd || !fd.CommercialFlightNumber) {
-                fd = flight;
-            }
+            if (!fd || !fd.CommercialFlightNumber) fd = flight.Flight;
+            if (!fd || !fd.CommercialFlightNumber) fd = flight;
 
-            // ---- PREVIOUS FLIGHT ----
+            // ---- PREVIOUS FLIGHT (only one level available) ----
             let prev = null;
             if (flight.PreviousFlight) {
                 const pf = flight.PreviousFlight;
@@ -291,23 +284,15 @@
                 const pOrigin  = prev.OriginAirportIATACode || '';
                 const pDest    = prev.FinalAirportIATACode || '';
                 const pDate    = (prev.DepartureDateUTC || prev.DepartureDateLOCAL || '').slice(0, 10);
-
                 if (pNumber) {
-                    prevHtml = `
-                        <a href="#"
-                           onclick="event.preventDefault(); event.stopPropagation(); triggerPreviousFlight('${pNumber}', '${pDate}', '${pOrigin}');"
-                           style="color:#f0f0f0;font-weight:normal;font-size:0.8em;margin-right:15px;text-decoration:none;cursor:pointer;border-bottom:1px dashed #888;"
-                           title="Click to search this previous flight">
-                            Prev: ${pAirline}${pNumber} ${pOrigin} → ${pDest}
-                        </a>`;
+                    prevHtml = `<a class="prev-link" role="button" tabindex="0" data-number="${pNumber}" data-date="${pDate}" data-origin="${pOrigin}">Prev: ${pAirline}${pNumber} ${pOrigin} → ${pDest}</a>`;
                 } else {
-                    prevHtml = `<span style="color:#b8b8d0;font-weight:normal;font-size:0.8em;margin-right:15px;">Prev: ${pOrigin} → ${pDest}</span>`;
+                    prevHtml = `<span class="prev-none">Prev: ${pOrigin} → ${pDest}</span>`;
                 }
             } else {
-                prevHtml = `<span style="color:#b8b8d0;font-weight:normal;font-size:0.8em;margin-right:15px;">No previous flight</span>`;
+                prevHtml = `<span class="prev-none">No previous flight</span>`;
             }
 
-            // ---- STATUS / STANDS / TAIL ----
             const statusClass = flight.FlightStatusCode === 'ARR' ? 'status-arrived' :
                                 flight.TimeDelayed ? 'status-delayed' : 'status-scheduled';
 
@@ -327,9 +312,7 @@
             const tailNumberHtml = invalidTail ? '-' :
                 `<a href="https://www.flightradar24.com/data/aircraft/${encodeURIComponent(rawTail)}" target="_blank" rel="noopener noreferrer">${rawTail}</a>`;
 
-            // ---- TIMES ----
             const timeSrc = fd;
-
             const scheduledDeparture = timeSrc.ScheduleDepartureDateLOCAL || timeSrc.ScheduledDepartureDate || '';
             const actualDeparture    = timeSrc.DepartureDateLOCAL || timeSrc.DepartureDate || '';
             const scheduledArrival   = timeSrc.ScheduleArrivalDateLOCAL || timeSrc.ScheduledArrivalDate || '';
@@ -350,7 +333,6 @@
                 '<span class="' + arrivalColor + '">' + formatTime(actualArrival) + '</span> ' +
                 '<span style="color:#ffc107;display:inline;">' + actualDurationFormatted + '</span>';
 
-            // ---- DELAYS ----
             const hasDelayInfo = flight.Delays && flight.Delays.length > 0;
             let totalDelayMinutes = 0;
             if (hasDelayInfo) {
@@ -386,10 +368,7 @@
                         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${arrivalStand ? `<span style="color: #ffc107;">(${arrivalStand})</span>` : ''}
                     </div>
 
-                    <div style="text-align: center; margin: 5px 0 10px 0;">
-                        ${prevHtml}
-                    </div>
-                    <div style="text-align: center; margin: 0 0 10px 0;" id="prev2Line"></div>
+                    <div style="text-align: center; margin: 5px 0 10px 0;">${prevHtml}</div>
 
                     <div class="time-comparison">
                         <div class="time-line">
@@ -404,9 +383,7 @@
 
                     ${hasDelayInfo ? `
                     <div class="delay-section">
-                        <div class="delay-title" onclick="toggleDelayDetails()">
-                            DELAY INFO${delayCountTxt}${delayTotalTxt}
-                        </div>
+                        <div class="delay-title" id="delayTitle">DELAY INFO${delayCountTxt}${delayTotalTxt}</div>
                         <div class="delay-details" id="delayDetails">
                             ${flight.Delays.map((delay, index) => `
                                 <div class="delay-group">
@@ -443,47 +420,19 @@
 
             container.innerHTML = html;
 
-            if (prev && prev.CommercialFlightNumber && String(prev.CommercialFlightNumber) !== '0') {
-                const pNum = String(prev.CommercialFlightNumber).replace(/[^0-9]/g, '');
-                const pDate = (prev.DepartureDateLOCAL || prev.DepartureDateUTC || '').slice(0, 10);
-                const pOrig = prev.OriginAirportIATACode || '';
-                fetchPrev2(pNum, pDate, pOrig);
+            // Bind via addEventListener (iOS friendly)
+            const prevLink = container.querySelector('.prev-link');
+            if (prevLink) {
+                prevLink.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    triggerPreviousFlight(this.dataset.number, this.dataset.date, this.dataset.origin);
+                });
             }
-        }
-
-        function renderPrev2(prevFlight) {
-            const holder = document.getElementById('prev2Line');
-            if (!holder) return;
-            if (!prevFlight || !prevFlight.Prv_commercialFlightNumber || String(prevFlight.Prv_commercialFlightNumber) === '0') {
-                holder.innerHTML = '';
-                return;
+            const delayTitle = container.querySelector('#delayTitle');
+            if (delayTitle) {
+                delayTitle.addEventListener('click', toggleDelayDetails);
             }
-            const p2Airline = prevFlight.Prv_airline || 'AV';
-            const p2Number  = String(prevFlight.Prv_commercialFlightNumber || '').replace(/[^0-9]/g, '');
-            const p2Origin  = prevFlight.Prv_departureAirportIATACode || '';
-            const p2Dest    = prevFlight.Prv_arrivalAirportIATACode || '';
-            const p2Date    = (prevFlight.Prv_departureDateLOCAL || prevFlight.Prv_departureDateUTC || '').slice(0, 10);
-            if (!p2Number) { holder.innerHTML = ''; return; }
-            holder.innerHTML = `
-                <a href="#"
-                   onclick="event.preventDefault(); event.stopPropagation(); triggerPreviousFlight('${p2Number}', '${p2Date}', '${p2Origin}');"
-                   style="color:#888;font-weight:normal;font-size:0.7em;text-decoration:none;cursor:pointer;border-bottom:1px dashed #666;"
-                   title="Click to search this flight">
-                    Prev2: ${p2Airline}${p2Number} ${p2Origin} → ${p2Dest}
-                </a>`;
-        }
-
-        function fetchPrev2(prevNumber, prevDate, prevOrigin) {
-            if (!prevNumber || !prevDate || !prevOrigin) return;
-            const flight = 'AV' + prevNumber;
-            fetch('/check_flight_status?flight=' + encodeURIComponent(flight) + '&date=' + encodeURIComponent(prevDate) + '&origin=' + encodeURIComponent(prevOrigin))
-                .then(r => r.json())
-                .then(j => {
-                    if (j && j.success && j.details && j.details.PreviousFlight) {
-                        renderPrev2(j.details.PreviousFlight);
-                    }
-                })
-                .catch(() => {});
         }
 
         function formatDuration(minutes) {
@@ -497,6 +446,7 @@
 
         function toggleDelayDetails() {
             const details = document.getElementById('delayDetails');
+            if (!details) return;
             details.style.display = details.style.display === 'none' ? 'block' : 'none';
         }
 
@@ -527,49 +477,61 @@
                 const seniorityNumber = seniorityText.replace(/[^0-9]/g, '') || '-';
                 const flightRole = member.FlightRole || '';
                 const roleText = flightRole ? ` ${flightRole}` : '';
-                const crewId = profile.IdentityNumber || member.IdentityNumber || '-';
-                const crewIdDisplay = crewId !== '-'
-                    ? `<a href="#" onclick="event.preventDefault(); event.stopPropagation(); setCrewIdAndNavigate('${crewId}')" style="color: #ffc107; text-decoration: none; cursor: pointer;">${crewId}</a>`
-                    : '-';
+                const crewId = profile.IdentityNumber || member.IdentityNumber || '';
                 const phone = profile.TelephoneNumber || '';
-                const phoneDisplay = phone
-                    ? `<a href="#" onclick="event.preventDefault(); event.stopPropagation(); copyToClipboard('${phone}', this)" style="color: #ffc107; text-decoration: none; cursor: pointer;" title="Click to copy">${phone}</a>`
-                    : '-';
 
                 html += `
-                    <div class="crew-member" onclick="toggleCrewDetails(${index})">
-                        <div class="crew-name">${member.Names || ''} ${member.LastName || ''}</div>
-                        <div class="crew-position">${member.Position || 'Unknown'} ${seniorityNumber !== '-' ? `(${seniorityNumber})` : ''}${roleText}</div>
+                    <div class="crew-member" data-index="${index}">
+                        <div class="crew-row">
+                            <div class="crew-name">${member.Names || ''} ${member.LastName || ''}</div>
+                            <div class="crew-position">${member.Position || 'Unknown'} ${seniorityNumber !== '-' ? `(${seniorityNumber})` : ''}${roleText}</div>
+                        </div>
                         <div class="crew-details" id="crew-details-${index}">
-                            <div class="crew-detail-item"><span>Crew ID:</span><span>${crewIdDisplay}</span></div>
+                            <div class="crew-detail-item"><span>Crew ID:</span><span>${crewId ? `<a class="crew-link crew-id-link" role="button" tabindex="0" data-crew-id="${crewId}">${crewId}</a>` : '-'}</span></div>
                             <div class="crew-detail-item"><span>Base:</span><span>${profile.Base || '-'}</span></div>
                             <div class="crew-detail-item"><span>Fleet:</span><span>${fleet}</span></div>
-                            ${phone ? `<div class="crew-detail-item"><span>Phone:</span><span>${phoneDisplay}</span></div>` : ''}
+                            ${phone ? `<div class="crew-detail-item"><span>Phone:</span><span><a class="crew-link phone-link" role="button" tabindex="0" data-phone="${phone}">${phone}</a></span></div>` : ''}
                         </div>
                     </div>
                 `;
             });
             html += '</div>';
             crewSection.innerHTML = html;
+
+            // Delegate: row toggle on .crew-row, separate handlers for links
+            crewSection.querySelectorAll('.crew-member').forEach(el => {
+                const row = el.querySelector('.crew-row');
+                if (row) {
+                    row.addEventListener('click', function() { toggleCrewDetails(el); });
+                }
+            });
+            crewSection.querySelectorAll('.crew-id-link').forEach(el => {
+                el.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setCrewIdAndNavigate(this.dataset.crewId);
+                });
+            });
+            crewSection.querySelectorAll('.phone-link').forEach(el => {
+                el.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    copyToClipboard(this.dataset.phone, this);
+                });
+            });
         }
 
-        function toggleCrewDetails(index) {
-            const crewMember = document.querySelectorAll('.crew-member')[index];
-            const details = document.getElementById(`crew-details-${index}`);
-            if (details.style.display === 'none') {
-                details.style.display = 'block';
-                crewMember.classList.add('expanded');
-            } else {
-                details.style.display = 'none';
-                crewMember.classList.remove('expanded');
-            }
+        function toggleCrewDetails(el) {
+            if (!el) return;
+            el.classList.toggle('expanded');
         }
 
         function setCrewIdAndNavigate(crewId) {
-            event.preventDefault();
             const searchBtn = document.getElementById('searchBtn');
             if (searchBtn) { searchBtn.disabled = true; searchBtn.textContent = 'Switching...'; }
             let finished = false;
+            let switchTimeoutId = null;
+            let switchPollId = null;
             const finish = (goTo) => {
                 if (finished) return;
                 finished = true;
@@ -577,12 +539,12 @@
                 if (switchPollId) { clearInterval(switchPollId); switchPollId = null; }
                 window.location.href = goTo;
             };
-            let switchTimeoutId = setTimeout(() => {
+            switchTimeoutId = setTimeout(() => {
                 switchTimeoutId = null;
                 if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
                 finish('/calendar');
             }, SWITCH_TIMEOUT_MS);
-            let switchPollId = setInterval(() => {
+            switchPollId = setInterval(() => {
                 fetch('/colleague/' + encodeURIComponent(crewId))
                     .then(r => r.ok ? r.json() : null)
                     .then(j => {
@@ -602,8 +564,8 @@
                 if (el) {
                     const old = el.textContent;
                     el.textContent = 'Copied!';
-                    el.style.color = '#81c784';
-                    setTimeout(() => { el.textContent = old; el.style.color = '#ffc107'; }, 1200);
+                    el.classList.add('copied');
+                    setTimeout(() => { el.textContent = old; el.classList.remove('copied'); }, 1200);
                 }
             };
             if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -618,11 +580,4 @@
             ta.value = text;
             ta.style.position = 'fixed';
             ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            try { document.execCommand('copy'); cb && cb(); } catch (e) {}
-            document.body.removeChild(ta);
-        }
-    </script>
-</body>
-</html>
+            document.body.appendChild(ta

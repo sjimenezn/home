@@ -215,17 +215,6 @@
             document.getElementById('flightSearchForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
-        function isPlaceholder(pf) {
-            if (!pf) return true;
-            const num = String(pf.Prv_commercialFlightNumber || '').replace(/[^0-9]/g, '');
-            const airline = String(pf.Prv_airline || '').toUpperCase();
-            const orig = pf.Prv_departureAirportIATACode || '';
-            const dest = pf.Prv_arrivalAirportIATACode || '';
-            if (!num || num === '0') return true;
-            if (airline === 'NA' || airline === 'MMM') return true;
-            if (orig && dest && orig === dest) return true;
-            return false;
-        }
         function mapPrev(pf) {
             if (!pf) return null;
             return {
@@ -236,6 +225,10 @@
                 DepartureDateLOCAL: pf.Prv_departureDateLOCAL,
                 DepartureDateUTC: pf.Prv_departureDateUTC
             };
+        }
+        function isClickableNumber(num) {
+            const digits = String(num || '').replace(/[^0-9]/g, '');
+            return digits && digits !== '0';
         }
         function displayFlightDetails(flight) {
             const container = document.getElementById('flightDetails');
@@ -257,29 +250,37 @@
                 prev2Raw = null;
                 lvl = flight;
             }
-            let prev = mapPrev(prevRaw);
-            let prev2 = mapPrev(prev2Raw);
-            if (prevRaw && isPlaceholder(prevRaw)) prev = null;
-            if (prev2Raw && isPlaceholder(prev2Raw)) prev2 = null;
+            const prev = mapPrev(prevRaw);
+            const prev2 = mapPrev(prev2Raw);
             let prevHtml = '';
             if (prev) {
-                const pAirline = prev.Airline || 'AV';
-                const pNumber = String(prev.CommercialFlightNumber || '').replace(/[^0-9]/g, '');
+                const pAirline = prev.Airline || '';
+                const pNumberRaw = String(prev.CommercialFlightNumber || '').trim();
                 const pOrigin = prev.OriginAirportIATACode || '';
                 const pDest = prev.FinalAirportIATACode || '';
                 const pDate = (prev.DepartureDateUTC || prev.DepartureDateLOCAL || '').slice(0, 10);
-                prevHtml = `<a class="prev-link" role="button" tabindex="0" data-number="${pNumber}" data-date="${pDate}" data-origin="${pOrigin}">Prev: ${pAirline}${pNumber} ${pOrigin} → ${pDest}</a>`;
+                const label = `Prev: ${pAirline}${pNumberRaw} ${pOrigin} → ${pDest}`;
+                if (isClickableNumber(pNumberRaw)) {
+                    prevHtml = `<a class="prev-link" role="button" tabindex="0" data-number="${pNumberRaw.replace(/[^0-9]/g, '')}" data-date="${pDate}" data-origin="${pOrigin}">${label}</a>`;
+                } else {
+                    prevHtml = `<span class="prev-none">${label}</span>`;
+                }
             } else {
                 prevHtml = `<span class="prev-none">Prev: —</span>`;
             }
             let prev2Html = '';
             if (prev2) {
-                const p2Airline = prev2.Airline || 'AV';
-                const p2Number = String(prev2.CommercialFlightNumber || '').replace(/[^0-9]/g, '');
+                const p2Airline = prev2.Airline || '';
+                const p2NumberRaw = String(prev2.CommercialFlightNumber || '').trim();
                 const p2Origin = prev2.OriginAirportIATACode || '';
                 const p2Dest = prev2.FinalAirportIATACode || '';
                 const p2Date = (prev2.DepartureDateUTC || prev2.DepartureDateLOCAL || '').slice(0, 10);
-                prev2Html = `<a class="prev2-link" role="button" tabindex="0" data-number="${p2Number}" data-date="${p2Date}" data-origin="${p2Origin}">Prev2: ${p2Airline}${p2Number} ${p2Origin} → ${p2Dest}</a>`;
+                const label = `Prev2: ${p2Airline}${p2NumberRaw} ${p2Origin} → ${p2Dest}`;
+                if (isClickableNumber(p2NumberRaw)) {
+                    prev2Html = `<a class="prev2-link" role="button" tabindex="0" data-number="${p2NumberRaw.replace(/[^0-9]/g, '')}" data-date="${p2Date}" data-origin="${p2Origin}">${label}</a>`;
+                } else {
+                    prev2Html = `<span class="prev2-none">${label}</span>`;
+                }
             } else {
                 prev2Html = `<span class="prev2-none">Prev2: —</span>`;
             }
@@ -400,7 +401,7 @@
                 const roleText = flightRole ? ` ${flightRole}` : '';
                 const crewId = profile.IdentityNumber || member.IdentityNumber || '';
                 const phone = profile.TelephoneNumber || '';
-                html += `<div class="crew-member" data-index="${index}"><div class="crew-row"><div class="crew-name">${member.Names || ''} ${member.LastName || ''}</div><div class="crew-position">${member.Position || 'Unknown'} ${seniorityNumber !== '-' ? `(${seniorityNumber})` : ''}${roleText}</div></div><div class="crew-details" id="crew-details-${index}"><div class="crew-detail-item"><span>Crew ID:</span><span>${crewId ? `<a class="crew-link crew-id-link" role="button" tabindex="0" data-crew-id="${crewId}" data-original="${crewId}">${crewId}</a>` : '-'}</span></div><div class="crew-detail-item"><span>Base:</span><span>${profile.Base || '-'}</span></div><div class="crew-detail-item"><span>Fleet:</span><span>${fleet}</span></div>${phone ? `<div class="crew-detail-item"><span>Phone:</span><span><a class="crew-link phone-link" role="button" tabindex="0" data-phone="${phone}">${phone}</a></span></div>` : ''}</div></div>`;
+                html += `<div class="crew-member" data-index="${index}"><div class="crew-row"><div class="crew-name">${member.Names || ''} ${member.LastName || ''}</div><div class="crew-position">${member.Position || 'Unknown'} ${seniorityNumber !== '-' ? `(${seniorityNumber})` : ''}${roleText}</div></div><div class="crew-details" id="crew-details-${index}"><div class="crew-detail-item"><span>Crew ID:</span><span>${crewId ? `<a class="crew-link crew-id-link" role="button" tabindex="0" data-crew-id="${crewId}">${crewId}</a>` : '-'}</span></div><div class="crew-detail-item"><span>Base:</span><span>${profile.Base || '-'}</span></div><div class="crew-detail-item"><span>Fleet:</span><span>${fleet}</span></div>${phone ? `<div class="crew-detail-item"><span>Phone:</span><span><a class="crew-link phone-link" role="button" tabindex="0" data-phone="${phone}">${phone}</a></span></div>` : ''}</div></div>`;
             });
             html += '</div>';
             crewSection.innerHTML = html;

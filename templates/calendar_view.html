@@ -437,12 +437,49 @@
         document.getElementById("crewSelectorInput").focus();
     }
 
+        let __crewSwitchTimeout = null;
+    let __crewSwitchPoll = null;
+
+    function cancelCrewSwitch() {
+        if (__crewSwitchTimeout) { clearTimeout(__crewSwitchTimeout); __crewSwitchTimeout = null; }
+        if (__crewSwitchPoll) { clearInterval(__crewSwitchPoll); __crewSwitchPoll = null; }
+    }
+
     function updateCrewId(crewId = null) {
         if (!crewId) crewId = cedulaFromInput(document.getElementById('crewSelectorInput').value);
         if (!/^\d{4,10}$/.test(crewId)) { alert('Please select or enter a crew member'); return; }
         rememberCurrentCrewForPrev();
         document.getElementById('loadingOverlay').style.display = 'flex';
-        window.location.href = '/calendar?crew=' + encodeURIComponent(crewId);
+
+        cancelCrewSwitch();
+        let finished = false;
+        const finish = (goTo) => {
+            if (finished) return;
+            finished = true;
+            cancelCrewSwitch();
+            window.location.href = goTo;
+        };
+
+        // Ask the bookmarklet to fetch this crew's roster
+        fetch('/trigger?crew=' + encodeURIComponent(crewId), { method: 'GET', cache: 'no-store' })
+            .catch(() => {});
+
+        // Poll /colleague/<id> until the roster is saved
+        __crewSwitchPoll = setInterval(() => {
+            fetch('/colleague/' + encodeURIComponent(crewId), { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : null)
+                .then(j => {
+                    if (j && j.success && j.assignments && j.assignments.length > 0) {
+                        finish('/calendar?crew=' + encodeURIComponent(crewId));
+                    }
+                })
+                .catch(() => {});
+        }, 2000);
+
+        // Timeout: go to own/blank calendar after 20s
+        __crewSwitchTimeout = setTimeout(() => {
+            finish('/calendar');
+        }, 20000);
     }
 
     function jumpToMonth() {

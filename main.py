@@ -37,7 +37,14 @@ RESERVED_NAMES = {"id_map", "last_fetch", "state", "last_upload"}
 
 PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
-TRIGGER_STATE = {"refresh": False, "crew_id": "", "unique_id": ""}
+TRIGGER_STATE = {
+    "refresh": False,
+    "crew_id": "",
+    "unique_id": "",
+    "year": "",
+    "month": "",
+    "type": "",
+}
 
 FLIGHT_SEARCH_STATE = {
     "holding": "",
@@ -544,24 +551,42 @@ def clear():
 @app.route('/trigger', methods=['POST', 'GET'])
 def trigger_bookmarklet():
     crew = (request.args.get('crew') or '').strip()
+    year = (request.args.get('year') or '').strip()
+    month = (request.args.get('month') or '').strip()
+    typ = (request.args.get('type') or '').strip().lower()
     if not crew or not valid_id(crew):
         crew = DEFAULT_TARGET_FULL_ID
     unique_id = read_id_map().get(crew, "")
+    is_pdf = bool(year and month and typ in ('actual', 'scheduled'))
     with _trigger_lock:
         TRIGGER_STATE["refresh"] = True
         TRIGGER_STATE["crew_id"] = crew
         TRIGGER_STATE["unique_id"] = unique_id
+        if is_pdf:
+            TRIGGER_STATE["year"] = year
+            TRIGGER_STATE["month"] = month
+            TRIGGER_STATE["type"] = typ
+        else:
+            TRIGGER_STATE["year"] = ""
+            TRIGGER_STATE["month"] = ""
+            TRIGGER_STATE["type"] = ""
         expected_crew = crew
 
+    ttl = 60 if is_pdf else 5
+
     def reset():
-        time.sleep(5)
+        time.sleep(ttl)
         with _trigger_lock:
             if TRIGGER_STATE.get("crew_id") == expected_crew:
                 TRIGGER_STATE["refresh"] = False
                 TRIGGER_STATE["crew_id"] = ""
                 TRIGGER_STATE["unique_id"] = ""
+                TRIGGER_STATE["year"] = ""
+                TRIGGER_STATE["month"] = ""
+                TRIGGER_STATE["type"] = ""
     threading.Thread(target=reset, daemon=True).start()
-    logger.info(f"Trigger set for crew={crew} unique={unique_id or '<unknown>'}")
+    logger.info(f"Trigger set for crew={crew} unique={unique_id or '<unknown>'} "
+                f"pdf={'yes ' + typ + ' ' + year + '/' + month if is_pdf else 'no'}")
     return "Triggered", 200
 
 

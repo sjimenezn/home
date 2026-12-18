@@ -389,9 +389,22 @@
         const originalText = button.textContent;
         button.disabled = true;
         button.textContent = '⏳';
-        let url = `/download_pdf?type=${type}&month=${currentMonth}&year=${currentYear}`;
-        window.location.href = url;
-        setTimeout(() => { button.disabled = false; button.innerHTML = originalText; }, 3000);
+        const crew = "{{ current_crew_id }}";
+        const qs = new URLSearchParams({
+            crew: crew,
+            year: String(currentYear),
+            month: String(currentMonth),
+            type: type
+        });
+        fetch('/trigger?' + qs.toString(), { method: 'GET', cache: 'no-store' })
+            .then(function (r) {
+                if (!r.ok) throw new Error('trigger failed ' + r.status);
+                console.log('PDF trigger sent:', type, currentYear, currentMonth);
+            })
+            .catch(function (e) { console.error('PDF trigger failed:', e); })
+            .finally(function () {
+                setTimeout(function () { button.disabled = false; button.innerHTML = originalText; }, 3000);
+            });
     }
 
     function reloadWithMyId() {
@@ -437,7 +450,7 @@
         document.getElementById("crewSelectorInput").focus();
     }
 
-        let __crewSwitchTimeout = null;
+    let __crewSwitchTimeout = null;
     let __crewSwitchPoll = null;
 
     function cancelCrewSwitch() {
@@ -507,10 +520,10 @@
     }
 
     // Refresh state: cancel-on-new, 2s freshness guard, 10s poll timeout, 5s red.
-    let __refreshTimer = null;      // poll timeout id
-    let __redTimer = null;          // red-clear timeout id
-    let __pollInterval = null;      // poll interval id
-    let __refreshAbort = null;      // function to cancel the in-flight poll
+    let __refreshTimer = null;
+    let __redTimer = null;
+    let __pollInterval = null;
+    let __refreshAbort = null;
 
     const RED_MS = 5000;
     const POLL_TIMEOUT_MS = 10000;
@@ -639,7 +652,6 @@
             document.getElementById('loadingOverlay').style.display = 'none';
         }, 500);
 
-        // Auto-run on load, but skip if last_fetch is <2s old (loop breaker).
         (async function () {
             const crew  = "{{ current_crew_id }}";
             const mk    = String(currentYear) + "-" + String(currentMonth).padStart(2, "0");

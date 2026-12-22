@@ -333,8 +333,8 @@
             </div>
 
             <div class="pdf-button-group">
-                <button class="pdf-button" onclick="downloadPDF('actual')">📥 Actual PDF</button>
-                <button class="pdf-button scheduled" onclick="downloadPDF('scheduled')">📥 Scheduled PDF</button>
+                <button class="pdf-button" onclick="downloadPDF('actual', event)">📥 Actual PDF</button>
+                <button class="pdf-button scheduled" onclick="downloadPDF('scheduled', event)">📥 Scheduled PDF</button>
             </div>
         </div>
 
@@ -384,8 +384,8 @@
                String(number  || '').toUpperCase().trim();
     }
 
-    function downloadPDF(type) {
-        const button = event.target;
+    function downloadPDF(type, ev) {
+        const button = (ev && (ev.currentTarget || ev.target)) ? (ev.currentTarget || ev.target) : document.activeElement;
         const originalText = button.textContent;
         button.disabled = true;
         button.textContent = '⏳';
@@ -399,7 +399,7 @@
         fetch('/trigger?' + qs.toString(), { method: 'GET', cache: 'no-store' })
             .then(function (r) {
                 if (!r.ok) throw new Error('trigger failed ' + r.status);
-                console.log('PDF trigger sent:', type, currentYear, currentMonth);
+                console.log('PDF trigger sent:', type, currentYear, currentMonth, crew);
             })
             .catch(function (e) { console.error('PDF trigger failed:', e); })
             .finally(function () {

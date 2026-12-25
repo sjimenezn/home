@@ -12,7 +12,7 @@ import logging
 import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
-from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response
+from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response, send_file
 from flask_cors import CORS
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -28,12 +28,14 @@ FLIGHT_TRIGGER_TTL_SECONDS = 180
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
+PDF_DIR = os.path.join(DATA_DIR, "pdf")
+os.makedirs(PDF_DIR, exist_ok=True)
 
 ID_MAP_PATH = os.path.join(DATA_DIR, "id_map.json")
 LAST_FETCH_PATH = os.path.join(DATA_DIR, "last_fetch.json")
 STATE_PATH = os.path.join(DATA_DIR, "state.json")
 LAST_UPLOAD_PATH = os.path.join(DATA_DIR, "last_upload.json")
-RESERVED_NAMES = {"id_map", "last_fetch", "state", "last_upload"}
+RESERVED_NAMES = {"id_map", "last_fetch", "state", "last_upload", "pdf"}
 
 PAX_STATE = {"data": None}
 SCHEDULE_STATE = {"scheduled": None}
@@ -44,6 +46,7 @@ TRIGGER_STATE = {
     "year": "",
     "month": "",
     "type": "",
+    "ts": "",
 }
 
 FLIGHT_SEARCH_STATE = {
@@ -519,6 +522,123 @@ def save_pair(own, target):
     return own_plan, target_plan
 
 
+# --------------------------- PDF storage / endpoints ---------------------------
+
+def pdf_dir(typ):
+    return os.path.join(PDF_DIR, typ)
+
+
+def pdf_path(typ, crew_id, year, month):
+    return os.path.join(pdf_dir(typ), f"{crew_id}_{year}_{month}.pdf")
+
+
+def ensure_pdf_dirs():
+    for t in ('actual', 'scheduled'):
+        os.makedirs(pdf_dir(t), exist_ok=True)
+
+
+ensure_pdf_dirs()
+
+
+@app.route('/upload_pdf', methods=['POST', 'OPTIONS'])
+def upload_pdf():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        return resp
+
+    crew = (request.args.get('crew') or '').strip()
+    year = (request.args.get('year') or '').strip()
+    month = (request.args.get('month') or '').strip()
+    typ = (request.args.get('type') or '').strip().lower()
+    if typ not in ('actual', 'scheduled'):
+        return jsonify({"success": False, "error": "bad type"}), 400
+    if not valid_id(crew):
+        return jsonify({"success": False, "error": "bad crew"}), 400
+    if not (year.isdigit() and month.isdigit()):
+        return jsonify({"success": False, "error": "bad year/month"}), 400
+
+    data = request.get_data(cache=False)
+    if not data or not data.startswith(b'%PDF'):
+        return jsonify({"success": False, "error": "body is not a PDF"}), 400
+
+    ensure_pdf_dirs()
+    path = pdf_path(typ, crew, year, month)
+    with _file_lock:
+        fd, tmp = tempfile.mkstemp(dir=pdf_dir(typ), suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except Exception:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
+    logger.info(f"PDF uploaded type={typ} crew={crew} {year}/{month} bytes={len(data)} -> {path}")
+    resp = jsonify({"success": True, "bytes": len(data)})
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+
+
+@app.route('/pdf_status', methods=['GET', 'OPTIONS'])
+def pdf_status():
+    if request.method == 'OPTIONS':
+        resp = make_response("", 200)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        return resp
+
+    crew = (request.args.get('crew') or '').strip()
+    year = (request.args.get('year') or '').strip()
+    month = (request.args.get('month') or '').strip()
+    typ = (request.args.get('type') or '').strip().lower()
+    fresh = (request.args.get('fresh') or '').strip() in ('1', 'true', 'yes')
+    if typ not in ('actual', 'scheduled') or not valid_id(crew) or not (year.isdigit() and month.isdigit()):
+        return jsonify({"success": False, "error": "bad params"}), 400
+
+    path = pdf_path(typ, crew, year, month)
+    exists = os.path.exists(path)
+    ready = exists
+    if exists and fresh:
+        trig_ts = TRIGGER_STATE.get("ts", "")
+        if trig_ts:
+            try:
+                trig_dt = datetime.fromisoformat(trig_ts)
+                mtime = datetime.fromtimestamp(os.path.getmtime(path))
+                ready = mtime > trig_dt
+            except Exception:
+                ready = exists
+
+    payload = {"success": True, "exists": exists, "ready": ready, "type": typ,
+               "crew_id": crew, "year": year, "month": month}
+    if exists:
+        payload["saved_at"] = datetime.fromtimestamp(os.path.getmtime(path)).isoformat()
+        payload["size"] = os.path.getsize(path)
+    resp = jsonify(payload)
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+
+
+@app.route('/pdf_file', methods=['GET'])
+def pdf_file():
+    crew = (request.args.get('crew') or '').strip()
+    year = (request.args.get('year') or '').strip()
+    month = (request.args.get('month') or '').strip()
+    typ = (request.args.get('type') or '').strip().lower()
+    if typ not in ('actual', 'scheduled') or not valid_id(crew) or not (year.isdigit() and month.isdigit()):
+        return "Bad params", 400
+    path = pdf_path(typ, crew, year, month)
+    if not os.path.exists(path):
+        return "No PDF stored", 404
+    return send_file(path, mimetype='application/pdf', as_attachment=False,
+                     download_name=f"Calendario_{typ}_{crew}_{year}_{month}.pdf")
+
+
+# --------------------------- existing routes ---------------------------
+
 @app.route('/')
 def index():
     return redirect(url_for('calendar_view'))
@@ -566,10 +686,12 @@ def trigger_bookmarklet():
             TRIGGER_STATE["year"] = year
             TRIGGER_STATE["month"] = month
             TRIGGER_STATE["type"] = typ
+            TRIGGER_STATE["ts"] = now_local().isoformat()
         else:
             TRIGGER_STATE["year"] = ""
             TRIGGER_STATE["month"] = ""
             TRIGGER_STATE["type"] = ""
+            TRIGGER_STATE["ts"] = ""
         expected_crew = crew
 
     ttl = 60 if is_pdf else 5
@@ -584,6 +706,7 @@ def trigger_bookmarklet():
                 TRIGGER_STATE["year"] = ""
                 TRIGGER_STATE["month"] = ""
                 TRIGGER_STATE["type"] = ""
+                TRIGGER_STATE["ts"] = ""
     threading.Thread(target=reset, daemon=True).start()
     logger.info(f"Trigger set for crew={crew} unique={unique_id or '<unknown>'} "
                 f"pdf={'yes ' + typ + ' ' + year + '/' + month if is_pdf else 'no'}")
@@ -627,7 +750,6 @@ def trigger_flight_search():
         FLIGHT_SEARCH_STATE["originAirportIATACode"] = origin
         FLIGHT_SEARCH_STATE["key"] = key
 
-        # CLEAR OLD DATA so we know when the new data arrives
         FLIGHT_DETAILS_STATE["details"] = None
         FLIGHT_DETAILS_STATE["members"] = None
         FLIGHT_DETAILS_STATE["flight"] = ""
@@ -664,7 +786,6 @@ def trigger_manual_search():
         FLIGHT_SEARCH_STATE["originAirportIATACode"] = origin
         FLIGHT_SEARCH_STATE["key"] = key
 
-        # CLEAR OLD DATA so we know when the new data arrives
         FLIGHT_DETAILS_STATE["details"] = None
         FLIGHT_DETAILS_STATE["members"] = None
         FLIGHT_DETAILS_STATE["flight"] = ""
@@ -814,14 +935,12 @@ def upload():
 
             flat = flatten_assignments(ac['data'])
 
-            # keep the AC-only snapshot for debugging
             with _file_lock:
                 write_json(os.path.join(DATA_DIR, f"{ac_id}_ac.json"),
                            {"unique_id": str(ac.get('unique_id') or ''),
                             "saved_at": now_local().isoformat(),
                             "data": flat})
 
-            # Merge into the main roster store so /calendar reflects AC data
             try:
                 result = save_roster_window(ac_id, flat)
                 logger.info(f"AC upload merged into roster for {ac_id}: {result}")
@@ -829,7 +948,6 @@ def upload():
                 logger.error(f"AC upload merge failed for {ac_id}: {e}")
                 return jsonify({"success": False, "error": str(e)}), 500
 
-            # bump last_fetch so /calendar polling sees fresh data
             dates = [(a.get('StartDate') or '')[:10] for a in flat if a.get('StartDate')]
             for mk in {d[:7] for d in dates}:
                 record_fetch(ac_id, mk)

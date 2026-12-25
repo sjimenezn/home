@@ -384,27 +384,71 @@
                String(number  || '').toUpperCase().trim();
     }
 
-    function downloadPDF(type, ev) {
+        function downloadPDF(type, ev) {
         const button = (ev && (ev.currentTarget || ev.target)) ? (ev.currentTarget || ev.target) : document.activeElement;
         const originalText = button.textContent;
-        button.disabled = true;
-        button.textContent = '⏳';
         const crew = "{{ current_crew_id }}";
-        const qs = new URLSearchParams({
-            crew: crew,
-            year: String(currentYear),
-            month: String(currentMonth),
-            type: type
-        });
-        fetch('/trigger?' + qs.toString(), { method: 'GET', cache: 'no-store' })
-            .then(function (r) {
-                if (!r.ok) throw new Error('trigger failed ' + r.status);
-                console.log('PDF trigger sent:', type, currentYear, currentMonth, crew);
+        const year = String(currentYear);
+        const month = String(currentMonth);
+
+        function openStored() {
+            window.open('/pdf_file?' + new URLSearchParams({ type: type, crew: crew, year: year, month: month }).toString(), '_blank');
+        }
+
+        function pollForFresh(maxTries) {
+            let tries = 0;
+            const iv = setInterval(function () {
+                tries++;
+                fetch('/pdf_status?' + new URLSearchParams({ type: type, crew: crew, year: year, month: month, fresh: '1' }).toString(), { cache: 'no-store' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (j) {
+                        if (j && j.ready) {
+                            clearInterval(iv);
+                            button.disabled = false;
+                            button.innerHTML = originalText;
+                            openStored();
+                        } else if (tries >= maxTries) {
+                            clearInterval(iv);
+                            button.disabled = false;
+                            button.innerHTML = originalText;
+                            alert('No new PDF arrived in time. Bookmarklet may be off or the export failed.');
+                        }
+                    })
+                    .catch(function () { /* keep polling */ });
+            }, 1000);
+        }
+
+        function triggerFresh() {
+            button.disabled = true;
+            button.textContent = '⏳';
+            const qs = new URLSearchParams({ crew: crew, year: year, month: month, type: type });
+            fetch('/trigger?' + qs.toString(), { method: 'GET', cache: 'no-store' })
+                .then(function (r) {
+                    if (!r.ok) throw new Error('trigger failed ' + r.status);
+                    console.log('PDF trigger sent:', type, year, month, crew);
+                    pollForFresh(25);
+                })
+                .catch(function (e) {
+                    console.error('PDF trigger failed:', e);
+                    button.disabled = false;
+                    button.innerHTML = originalText;
+                    alert('PDF trigger failed: ' + e);
+                });
+        }
+
+        // First check whether a stored PDF already exists for this crew/type/year/month.
+        fetch('/pdf_status?' + new URLSearchParams({ type: type, crew: crew, year: year, month: month }).toString(), { cache: 'no-store' })
+            .then(function (r) { return r.json(); })
+            .then(function (j) {
+                if (j && j.exists) {
+                    const show = confirm('A PDF already exists for this month (' + (j.saved_at || '') + ', ' + (j.size || 0) + ' bytes).\n\nOK = show existing\nCancel = fetch new');
+                    if (show) { openStored(); return; }
+                    triggerFresh();
+                } else {
+                    triggerFresh();
+                }
             })
-            .catch(function (e) { console.error('PDF trigger failed:', e); })
-            .finally(function () {
-                setTimeout(function () { button.disabled = false; button.innerHTML = originalText; }, 3000);
-            });
+            .catch(function () { triggerFresh(); });
     }
 
     function reloadWithMyId() {

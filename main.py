@@ -25,6 +25,7 @@ OWN_UNIQUE_ID = "32385184"
 DEFAULT_TARGET_FULL_ID = "1019043635"
 OWN_HOLDING = "AV"
 FLIGHT_TRIGGER_TTL_SECONDS = 180
+ACTUAL_WINDOW_SECONDS = 10
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -47,6 +48,7 @@ TRIGGER_STATE = {
     "month": "",
     "type": "",
     "ts": "",
+    "actual_until": "",
 }
 
 FLIGHT_SEARCH_STATE = {
@@ -687,11 +689,16 @@ def trigger_bookmarklet():
             TRIGGER_STATE["month"] = month
             TRIGGER_STATE["type"] = typ
             TRIGGER_STATE["ts"] = now_local().isoformat()
+            if typ == "actual":
+                TRIGGER_STATE["actual_until"] = (now_local() + timedelta(seconds=ACTUAL_WINDOW_SECONDS)).isoformat()
+            else:
+                TRIGGER_STATE["actual_until"] = ""
         else:
             TRIGGER_STATE["year"] = ""
             TRIGGER_STATE["month"] = ""
             TRIGGER_STATE["type"] = ""
             TRIGGER_STATE["ts"] = ""
+            TRIGGER_STATE["actual_until"] = ""
         expected_crew = crew
 
     ttl = 60 if is_pdf else 5
@@ -707,9 +714,11 @@ def trigger_bookmarklet():
                 TRIGGER_STATE["month"] = ""
                 TRIGGER_STATE["type"] = ""
                 TRIGGER_STATE["ts"] = ""
+                TRIGGER_STATE["actual_until"] = ""
     threading.Thread(target=reset, daemon=True).start()
     logger.info(f"Trigger set for crew={crew} unique={unique_id or '<unknown>'} "
-                f"pdf={'yes ' + typ + ' ' + year + '/' + month if is_pdf else 'no'}")
+                f"pdf={'yes ' + typ + ' ' + year + '/' + month if is_pdf else 'no'}"
+                + (f" actual_window={ACTUAL_WINDOW_SECONDS}s" if typ == "actual" else ""))
     return "Triggered", 200
 
 
@@ -717,6 +726,32 @@ def trigger_bookmarklet():
 def check_trigger():
     with _trigger_lock:
         snap = dict(TRIGGER_STATE)
+        au = snap.get("actual_until") or ""
+        expired = False
+        if au:
+            try:
+                until = datetime.fromisoformat(au)
+                if now_local() < until:
+                    snap["type"] = "actual"
+                else:
+                    snap["type"] = "scheduled"
+                    expired = True
+            except Exception:
+                snap["type"] = "scheduled"
+        else:
+            snap["type"] = "scheduled"
+        if expired:
+            # actual window over → the trigger is done; clear so it doesn't re-fire as scheduled
+            TRIGGER_STATE["refresh"] = False
+            TRIGGER_STATE["crew_id"] = ""
+            TRIGGER_STATE["unique_id"] = ""
+            TRIGGER_STATE["year"] = ""
+            TRIGGER_STATE["month"] = ""
+            TRIGGER_STATE["type"] = ""
+            TRIGGER_STATE["ts"] = ""
+            TRIGGER_STATE["actual_until"] = ""
+            snap = dict(TRIGGER_STATE)
+            snap["type"] = "scheduled"
     return jsonify(snap)
 
 
